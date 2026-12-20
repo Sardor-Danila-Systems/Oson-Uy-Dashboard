@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
   Grid3x3,
+  CalendarClock,
   Users,
   FileText,
   Wallet,
@@ -33,6 +34,7 @@ type Card = {
 
 const CARDS: Card[] = [
   { seg: "chessboard", label: "Шахматка", desc: "Квартиры, статусы, бронь", icon: Grid3x3, perm: "chessboard", ultra: true, color: "text-blue-600 bg-blue-50" },
+  { seg: "bookings", label: "Брони", desc: "Срок брони, продление, автоснятие", icon: CalendarClock, perm: "chessboard", ultra: true, color: "text-amber-600 bg-amber-50" },
   { seg: "customers", label: "Клиенты", desc: "CRM: покупатели и коды", icon: Users, perm: "customers", ultra: true, color: "text-violet-600 bg-violet-50" },
   { seg: "contracts", label: "Договоры", desc: "Оформление и график оплат", icon: FileText, perm: "contracts", ultra: true, color: "text-indigo-600 bg-indigo-50" },
   { seg: "finance", label: "Финансы", desc: "Кассы, расходы, долги", icon: Wallet, perm: "finance", ultra: true, color: "text-emerald-600 bg-emerald-50" },

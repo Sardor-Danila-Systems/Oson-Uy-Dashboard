@@ -12,6 +12,7 @@ import {
   FileText,
   Download,
   FileCog,
+  Settings2,
 } from "lucide-react";
 import {
   contractsApi,
@@ -19,7 +20,9 @@ import {
   ContractStatus,
 } from "@/lib/crm-api";
 import ContractTemplatesModal from "@/components/crm/ContractTemplatesModal";
+import CrmSettingsModal from "@/components/crm/CrmSettingsModal";
 import * as XLSX from "xlsx";
+import { formatMoney } from "@/lib/currency";
 
 const STATUS_LABEL: Record<ContractStatus, string> = {
   ACTIVE: "Активный",
@@ -52,6 +55,7 @@ export default function ContractsPage() {
   const [statusFilter, setStatusFilter] = useState<ContractStatus | "">("");
   const [page, setPage] = useState(1);
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const LIMIT = 20;
 
   const load = useCallback(async () => {
@@ -90,10 +94,17 @@ export default function ContractsPage() {
       "Квартира":   `№${c.apartment.number}`,
       "Блок":       c.apartment.sectionKey || "—",
       "Этаж":       c.apartment.floor,
-      "Сумма":      fmt(c.totalPriceUzs),
+      "Валюта":     c.currency ?? "UZS",
+      "Сумма в валюте": c.totalAmount ?? Number(c.totalPriceUzs),
+      "Курс":       c.exchangeRate ?? "",
+      "Сумма, сум": fmt(c.totalPriceUzs),
       "Скидка, %":  c.discountPercent,
-      "Оплачено":   fmt(c.paidUzs),
-      "Остаток":    fmt(c.remainingUzs),
+      "Оплачено в валюте": c.paidAmount ?? Number(c.paidUzs),
+      "Остаток в валюте":  c.remainingAmount ?? Number(c.remainingUzs),
+      "Просрочено в валюте": c.overdueAmount ?? Number(c.overdueUzs ?? 0),
+      "Дней просрочки": c.overdueDays ?? 0,
+      "Оплачено, сум":   fmt(c.paidUzs),
+      "Остаток, сум":    fmt(c.remainingUzs),
       "Статус":     STATUS_LABEL[c.status],
       "Менеджер":   c.manager?.name ?? "—",
       "Дата":       new Date(c.contractDate).toLocaleDateString("ru-RU"),
@@ -125,6 +136,12 @@ export default function ContractsPage() {
           <p className="text-sm text-slate-500 mt-0.5">{total} договоров</p>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => setSettingsOpen(true)}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl border border-slate-200 text-sm font-bold text-slate-600 hover:bg-slate-50 transition"
+          >
+            <Settings2 className="h-4 w-4" /> Настройки
+          </button>
           <button
             onClick={() => setTemplatesOpen(true)}
             className="flex items-center gap-2 px-4 py-2.5 rounded-2xl border border-slate-200 text-sm font-bold text-slate-600 hover:bg-slate-50 transition"
@@ -236,7 +253,11 @@ export default function ContractsPage() {
                       <p className="text-xs text-slate-400">{c.customer.phone}</p>
                       {overdue > 0 && (
                         <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-black ${bigDebt ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
-                          Просрочка {fmt(c.overdueUzs ?? 0)} сум
+                          Просрочка{" "}
+                          {c.currency === "USD" && c.overdueAmount != null
+                            ? formatMoney(c.overdueAmount, "USD")
+                            : `${fmt(c.overdueUzs ?? 0)} сум`}
+                          {c.overdueDays ? ` · ${c.overdueDays} дн.` : ""}
                         </span>
                       )}
                     </td>
@@ -244,7 +265,14 @@ export default function ContractsPage() {
                       {new Date(c.contractDate).toLocaleDateString("ru-RU")}
                     </td>
                     <td className="px-5 py-4 font-bold text-slate-900 whitespace-nowrap">
-                      {fmt(c.totalPriceUzs)} сум
+                      {c.currency === "USD" && c.totalAmount != null ? (
+                        <>
+                          {formatMoney(c.totalAmount, "USD")}
+                          <p className="text-[11px] font-medium text-slate-400">≈ {fmt(c.totalPriceUzs)} сум</p>
+                        </>
+                      ) : (
+                        <>{fmt(c.totalPriceUzs)} сум</>
+                      )}
                     </td>
                     <td className="px-5 py-4">
                       <p className="text-slate-700 font-medium">№{c.apartment.number}</p>
@@ -254,7 +282,14 @@ export default function ContractsPage() {
                       {c.discountPercent > 0 ? `${c.discountPercent}%` : "—"}
                     </td>
                     <td className="px-5 py-4 font-bold text-emerald-600 whitespace-nowrap">
-                      {fmt(c.paidUzs)} сум
+                      {c.currency === "USD" && c.paidAmount != null ? (
+                        <>
+                          {formatMoney(c.paidAmount, "USD")}
+                          <p className="text-[11px] font-medium text-slate-400">≈ {fmt(c.paidUzs)} сум</p>
+                        </>
+                      ) : (
+                        <>{fmt(c.paidUzs)} сум</>
+                      )}
                     </td>
                     <td className="px-5 py-4">
                       <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${STATUS_STYLE[c.status]}`}>
@@ -289,6 +324,13 @@ export default function ContractsPage() {
             Вперёд →
           </button>
         </div>
+      )}
+
+      {settingsOpen && (
+        <CrmSettingsModal
+          projectId={projectId}
+          onClose={() => setSettingsOpen(false)}
+        />
       )}
 
       {templatesOpen && (

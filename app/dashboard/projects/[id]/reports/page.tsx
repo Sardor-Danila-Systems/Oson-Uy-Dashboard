@@ -27,6 +27,7 @@ const PIE_COLORS: Record<ApartmentStatus, string> = {
 };
 const METHOD_META: Record<string, { label: string; color: string }> = {
   CASH: { label: "Наличные", color: "#10b981" },
+  TERMINAL: { label: "Терминал", color: "#7c3aed" },
   P2P:  { label: "Карта / P2P", color: "#3b82f6" },
   BANK: { label: "Банк", color: "#F97316" },
 };

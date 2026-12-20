@@ -18,11 +18,25 @@ import {
 } from "lucide-react";
 import {
   contractsApi,
+  crmSettingsApi,
   downloadContractDocument,
   Contract,
+  ContractPayment,
+  CrmSettings,
+  Currency,
+  PAY_METHOD_LABEL,
+  PAY_METHOD_STYLE,
+  PaymentChannel,
   PaymentMethod,
 } from "@/lib/crm-api";
-import { formatMoneyInput, parseMoneyInput } from "@/lib/currency";
+import {
+  currencyDecimals,
+  formatAmountInput,
+  formatMoney,
+  formatMoneyInput,
+  parseAmountInput,
+} from "@/lib/currency";
+import { formatPhoneNumber } from "@/lib/format";
 
 const STATUS_LABEL: Record<string, string> = {
   ACTIVE: "Активный",
@@ -47,10 +61,39 @@ function fmt(v: string | number | null | undefined) {
   if (v == null) return "0";
   return Number(v).toLocaleString("ru-RU");
 }
-function pct(paid: string, total: string) {
+/** Сумма в валюте договора; для UZS-договоров и старых данных — в сумах. */
+function money(
+  amount: number | null | undefined,
+  amountUzs: string | number | null | undefined,
+  currency: Currency = "UZS",
+) {
+  if (currency === "USD" && amount != null) return formatMoney(amount, "USD");
+  return `${fmt(amountUzs)} сум`;
+}
+const day = (v: string | null | undefined) =>
+  v ? new Date(v).toLocaleDateString("ru-RU") : "";
+
+function pct(paid: string | number, total: string | number) {
   const t = Number(total);
   return t ? Math.min(100, Math.round((Number(paid) / t) * 100)) : 0;
 }
+
+const CHANNELS: PaymentChannel[] = ["CASH", "TERMINAL", "P2P", "BANK", "BALANCE"];
+const curSign = (c: Currency) => (c === "USD" ? "$" : "сум");
+
+/** Пересчёт как на сервере: в сумы — до целых, в доллары — до центов. */
+function convertAmount(v: number, from: Currency, to: Currency, rate: number): number {
+  if (from === to) return v;
+  if (!rate) return 0;
+  return from === "USD"
+    ? Math.round(v * rate)
+    : Math.round((v / rate) * 100) / 100;
+}
+
+/** Сумма платежа в его валюте (старые платежи — в сумах). */
+const payAmountOf = (p: ContractPayment) =>
+  p.amount != null ? p.amount : Number(p.amountUzs);
+const payCurrencyOf = (p: ContractPayment): Currency => p.currency ?? "UZS";
 
 export default function ContractDetailPage() {
   const params = useParams();
@@ -67,7 +110,13 @@ export default function ContractDetailPage() {
     new Date().toISOString().split("T")[0],
   );
   const [payComment, setPayComment] = useState("");
-  const [payMethod, setPayMethod] = useState<"CASH" | "P2P" | "BANK">("CASH");
+  const [payMethod, setPayMethod] = useState<PaymentChannel>("CASH");
+  /** null — валюта договора. */
+  const [payCurrency, setPayCurrency] = useState<Currency | null>(null);
+  /** null — курс по умолчанию (курс компании или договора). */
+  const [payRate, setPayRate] = useState<string | null>(null);
+  const [payRateLoading, setPayRateLoading] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
   const [payLoading, setPayLoading] = useState(false);
   const [payDayEdit, setPayDayEdit] = useState("");
   const [savingDay, setSavingDay] = useState(false);
@@ -81,7 +130,14 @@ export default function ContractDetailPage() {
   const [edMethod, setEdMethod] = useState<PaymentMethod>("INSTALLMENT");
   const [edStatus, setEdStatus] = useState("ACTIVE");
   const [edNotes, setEdNotes] = useState("");
+  const [edNumber, setEdNumber] = useState("");
+  const [edRate, setEdRate] = useState("");
+  const [edDiscountAmt, setEdDiscountAmt] = useState("");
+  const [edPenaltyRate, setEdPenaltyRate] = useState("");
+  const [edPenaltyGrace, setEdPenaltyGrace] = useState("");
+  const [edPenaltyMax, setEdPenaltyMax] = useState("");
   const [edSaving, setEdSaving] = useState(false);
+  const [settings, setSettings] = useState<CrmSettings | null>(null);
   const [edError, setEdError] = useState<string | null>(null);
 
   const [schedEditId, setSchedEditId] = useState<number | null>(null);
@@ -93,20 +149,35 @@ export default function ContractDetailPage() {
   const [payEditAmount, setPayEditAmount] = useState("");
   const [payEditDate, setPayEditDate] = useState("");
   const [payEditComment, setPayEditComment] = useState("");
+  const [payEditRate, setPayEditRate] = useState("");
+  const [payEditMethod, setPayEditMethod] = useState<PaymentChannel>("CASH");
+  const [payEditError, setPayEditError] = useState<string | null>(null);
   const [payEditSaving, setPayEditSaving] = useState(false);
 
   // ── Расторжение с возвратом ────────────────────────────────────────────────
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelRefund, setCancelRefund] = useState("");
-  const [cancelMethod, setCancelMethod] = useState<"CASH" | "P2P" | "BANK">("CASH");
+  const [cancelMethod, setCancelMethod] = useState<PaymentChannel>("CASH");
+  const [cancelCurrency, setCancelCurrency] = useState<Currency>("UZS");
+  const [cancelRate, setCancelRate] = useState("");
   const [cancelReason, setCancelReason] = useState("");
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
 
   const openCancel = () => {
     if (!contract) return;
-    // по умолчанию возвращаем всё оплаченное
-    setCancelRefund(formatMoneyInput(String(contract.paidUzs)));
+    // по умолчанию возвращаем всё оплаченное, в валюте договора
+    const cur = contract.currency ?? "UZS";
+    setCancelCurrency(cur);
+    setCancelRefund(
+      formatAmountInput(
+        String(contract.paidAmount ?? contract.paidUzs),
+        currencyDecimals(cur),
+      ),
+    );
+    setCancelRate(
+      formatAmountInput(String(settings?.usdRate ?? contract.exchangeRate ?? ""), 2),
+    );
     setCancelMethod("CASH");
     setCancelReason("");
     setCancelError(null);
@@ -118,8 +189,17 @@ export default function ContractDetailPage() {
     setCancelBusy(true);
     setCancelError(null);
     try {
+      const refund = parseAmountInput(cancelRefund);
+      const usd = cancelCurrency === "USD" || contract.currency === "USD";
+      const rate = parseAmountInput(cancelRate);
+      if (refund > 0 && usd && rate <= 0) {
+        setCancelError("Укажите курс (сумов за 1 USD)");
+        return;
+      }
       const updated = await contractsApi.cancelWithRefund(projectId, contractId, {
-        refundUzs: parseMoneyInput(cancelRefund),
+        refund,
+        currency: cancelCurrency,
+        exchangeRate: refund > 0 && usd ? rate : undefined,
         method: cancelMethod,
         reason: cancelReason.trim() || undefined,
       });
@@ -136,10 +216,25 @@ export default function ContractDetailPage() {
 
   const openEdit = () => {
     if (!contract) return;
-    setEdTotal(formatMoneyInput(String(contract.totalPriceUzs)));
-    setEdFirst(formatMoneyInput(String(contract.firstPaymentUzs)));
+    const cur = contract.currency ?? "UZS";
+    const dp = currencyDecimals(cur);
+    const amt = (v: number | undefined, uzs: string) =>
+      formatAmountInput(String(v ?? uzs), dp);
+    setEdTotal(amt(contract.totalAmount, contract.totalPriceUzs));
+    setEdFirst(amt(contract.firstPaymentAmount, contract.firstPaymentUzs));
     setEdTerm(String(contract.termMonths));
     setEdDiscount(String(contract.discountPercent ?? 0));
+    setEdDiscountAmt(
+      contract.discountAmount ? formatAmountInput(String(contract.discountAmount), dp) : "",
+    );
+    setEdNumber(contract.number);
+    setEdRate(
+      contract.exchangeRate ? formatAmountInput(String(contract.exchangeRate), 2) : "",
+    );
+    const opt = (v: number | null | undefined) => (v == null ? "" : String(v));
+    setEdPenaltyRate(opt(contract.penaltyRatePerDay));
+    setEdPenaltyGrace(opt(contract.penaltyGraceDays));
+    setEdPenaltyMax(opt(contract.penaltyMaxPercent));
     setEdMethod(contract.paymentMethod);
     setEdStatus(contract.status);
     setEdNotes(contract.notes ?? "");
@@ -151,19 +246,39 @@ export default function ContractDetailPage() {
     setEdSaving(true);
     setEdError(null);
     try {
+      // Пустое поле пени — вернуть к настройкам проекта (null)
+      const penalty = (v: string) => {
+        const t = v.trim().replace(",", ".");
+        return t ? Number(t) : null;
+      };
+      const isUsd = contract?.currency === "USD";
+      if (isUsd && parseAmountInput(edRate) <= 0) {
+        setEdError("Укажите курс (сумов за 1 USD)");
+        return;
+      }
       const updated = await contractsApi.update(projectId, contractId, {
-        totalPriceUzs: parseMoneyInput(edTotal),
-        firstPaymentUzs: parseMoneyInput(edFirst),
+        totalAmount: parseAmountInput(edTotal),
+        firstPaymentAmount: parseAmountInput(edFirst),
+        exchangeRate: isUsd ? parseAmountInput(edRate) : undefined,
+        discountAmount: parseAmountInput(edDiscountAmt),
+        number: edNumber.trim() || undefined,
         termMonths: Math.max(1, parseInt(edTerm || "1", 10)),
         discountPercent: Number(edDiscount) || 0,
+        penaltyRatePerDay: penalty(edPenaltyRate),
+        penaltyGraceDays: penalty(edPenaltyGrace),
+        penaltyMaxPercent: penalty(edPenaltyMax),
         paymentMethod: edMethod,
         status: edStatus,
         notes: edNotes.trim() || null,
       });
       setContract(updated);
       setEditOpen(false);
-    } catch {
-      setEdError("Не удалось сохранить изменения");
+    } catch (err) {
+      setEdError(
+        err instanceof Error && err.message
+          ? err.message
+          : "Не удалось сохранить изменения",
+      );
     } finally {
       setEdSaving(false);
     }
@@ -172,10 +287,15 @@ export default function ContractDetailPage() {
   const startSchedEdit = (item: {
     id: number;
     amountUzs: string;
+    amount?: number;
     dueDate: string;
   }) => {
     setSchedEditId(item.id);
-    setSchedAmount(formatMoneyInput(String(item.amountUzs)));
+    setSchedAmount(
+      contract?.currency === "USD" && item.amount != null
+        ? formatAmountInput(String(item.amount), 2)
+        : formatMoneyInput(String(item.amountUzs)),
+    );
     setSchedDate(item.dueDate.split("T")[0]);
   };
 
@@ -187,7 +307,7 @@ export default function ContractDetailPage() {
         projectId,
         contractId,
         schedEditId,
-        { amountUzs: parseMoneyInput(schedAmount), dueDate: schedDate },
+        { amount: parseAmountInput(schedAmount), dueDate: schedDate },
       );
       setContract(updated);
       setSchedEditId(null);
@@ -196,34 +316,47 @@ export default function ContractDetailPage() {
     }
   };
 
-  const startPayEdit = (p: {
-    id: number;
-    amountUzs: string;
-    paidAt: string;
-    comment: string | null;
-  }) => {
+  const startPayEdit = (p: ContractPayment) => {
+    const cur = payCurrencyOf(p);
     setPayEditId(p.id);
-    setPayEditAmount(formatMoneyInput(String(p.amountUzs)));
+    setPayEditAmount(
+      formatAmountInput(String(Math.abs(payAmountOf(p))), currencyDecimals(cur)),
+    );
+    setPayEditRate(p.exchangeRate ? formatAmountInput(String(p.exchangeRate), 2) : "");
+    setPayEditMethod(p.method ?? "CASH");
     setPayEditDate(p.paidAt.split("T")[0]);
     setPayEditComment(p.comment ?? "");
+    setPayEditError(null);
   };
 
   const savePayEdit = async () => {
-    if (payEditId == null) return;
+    if (payEditId == null || !contract) return;
+    const p = contract.payments.find((x) => x.id === payEditId);
+    if (!p) return;
     setPayEditSaving(true);
+    setPayEditError(null);
     try {
+      const body: Parameters<typeof contractsApi.updatePayment>[3] = {
+        paidAt: payEditDate,
+        method: payEditMethod,
+        comment: payEditComment.trim() || null,
+      };
+      const amount = parseAmountInput(payEditAmount);
+      if (payAmountOf(p) > 0 && amount !== payAmountOf(p)) body.amount = amount;
+      const rate = parseAmountInput(payEditRate);
+      if (rate > 0 && rate !== (p.exchangeRate ?? 0)) body.exchangeRate = rate;
       const updated = await contractsApi.updatePayment(
         projectId,
         contractId,
         payEditId,
-        {
-          amountUzs: parseMoneyInput(payEditAmount),
-          paidAt: payEditDate,
-          comment: payEditComment.trim() || null,
-        },
+        body,
       );
       setContract(updated);
       setPayEditId(null);
+    } catch (err) {
+      setPayEditError(
+        err instanceof Error ? err.message : "Не удалось сохранить платёж",
+      );
     } finally {
       setPayEditSaving(false);
     }
@@ -242,31 +375,75 @@ export default function ContractDetailPage() {
     load();
   }, [projectId, contractId]);
 
+  // Настройки проекта: пени по умолчанию (для подсказок и «Данных договора»)
+  useEffect(() => {
+    let alive = true;
+    crmSettingsApi
+      .get(projectId)
+      .then((s) => alive && setSettings(s))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
+
   const handleAddPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!payAmount || !contract) return;
+    const cur = payCurrency ?? contract.currency ?? "UZS";
+    const usd = cur === "USD" || contract.currency === "USD";
+    const rate =
+      payRate != null
+        ? parseAmountInput(payRate)
+        : (settings?.usdRate ?? contract.exchangeRate ?? 0);
+    if (usd && rate <= 0) {
+      setPayError("Укажите курс (сумов за 1 USD)");
+      return;
+    }
     setPayLoading(true);
+    setPayError(null);
     try {
       const updated = await contractsApi.addPayment(projectId, contractId, {
-        amountUzs: parseMoneyInput(payAmount),
+        amount: parseAmountInput(payAmount),
+        currency: cur,
+        exchangeRate: usd ? rate : undefined,
         paidAt: payDate,
-        comment: payComment || undefined,
+        comment: payComment.trim() || undefined,
         type: "INSTALLMENT",
         method: payMethod,
       });
       setContract(updated);
       setPayAmount("");
       setPayComment("");
+      if (payMethod === "BALANCE") setPayMethod("CASH");
+    } catch (err) {
+      setPayError(err instanceof Error ? err.message : "Не удалось внести платёж");
     } finally {
       setPayLoading(false);
     }
   };
 
+  const loadCbuRate = async (onRate: (v: string) => void, date: string) => {
+    setPayRateLoading(true);
+    try {
+      const r = await crmSettingsApi.usdRate(projectId, date);
+      if (r.rate) onRate(formatAmountInput(String(r.rate), 2));
+    } catch {
+      /* ЦБ недоступен — курс вводится вручную */
+    } finally {
+      setPayRateLoading(false);
+    }
+  };
+
   const handleDeletePayment = async (paymentId: number) => {
     if (!confirm("Удалить платёж?")) return;
-    setContract(
-      await contractsApi.removePayment(projectId, contractId, paymentId),
-    );
+    try {
+      setContract(
+        await contractsApi.removePayment(projectId, contractId, paymentId),
+      );
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Не удалось удалить платёж");
+    }
   };
 
   useEffect(() => {
@@ -315,7 +492,58 @@ export default function ContractDetailPage() {
   }
   if (!contract) return null;
 
-  const progress = pct(contract.paidUzs, contract.totalPriceUzs);
+  const contractCur: Currency = contract.currency ?? "UZS";
+  const progress =
+    contract.paidAmount != null && contract.totalAmount
+      ? pct(contract.paidAmount, contract.totalAmount)
+      : pct(contract.paidUzs, contract.totalPriceUzs);
+  const edCur = contract.currency === "USD" ? "$" : "сум";
+  const edDp = currencyDecimals(contractCur);
+
+  // ── Предпросмотр платежа: сколько в договор, сколько на баланс ──
+  const balance = contract.customerBalance ?? { UZS: 0, USD: 0 };
+  const hasBalance = balance.UZS > 0 || balance.USD > 0;
+  const remaining = contract.remainingAmount ?? Number(contract.remainingUzs);
+  const payCur: Currency = payCurrency ?? contractCur;
+  const payNeedsRate = payCur === "USD" || contractCur === "USD";
+  const defaultRate = settings?.usdRate ?? contract.exchangeRate ?? 0;
+  const payRateNum = payRate != null ? parseAmountInput(payRate) : defaultRate;
+  const payNum = parseAmountInput(payAmount);
+  const payInContract = convertAmount(payNum, payCur, contractCur, payRateNum);
+  const payRemainingInPayCur =
+    payCur === contractCur
+      ? remaining
+      : convertAmount(remaining, contractCur, payCur, payRateNum);
+  const payExcess =
+    payInContract > remaining ? Math.max(0, payNum - payRemainingInPayCur) : 0;
+  const payFromBalanceShort = payMethod === "BALANCE" && payNum > balance[payCur];
+  const payBlocked =
+    payMethod === "BALANCE" && payNum > 0 && (payFromBalanceShort || payExcess > 0);
+  const canPay =
+    (contract.status === "ACTIVE" || contract.status === "BOOKED") && remaining > 0;
+
+  const choosePayMethod = (m: PaymentChannel) => {
+    setPayMethod(m);
+    if (m !== "BALANCE") return;
+    // С баланса: берём валюту, в которой есть деньги, и предлагаем сумму
+    let cur = payCur;
+    if (balance[cur] <= 0) {
+      const other: Currency = cur === "USD" ? "UZS" : "USD";
+      if (balance[other] > 0) cur = other;
+    }
+    setPayCurrency(cur);
+    if (!payAmount) {
+      const need =
+        cur === contractCur ? remaining : convertAmount(remaining, contractCur, cur, payRateNum);
+      const v = Math.min(balance[cur], need || balance[cur]);
+      if (v > 0) setPayAmount(formatAmountInput(String(v), currencyDecimals(cur)));
+    }
+  };
+
+  const choosePayCurrency = (c: Currency) => {
+    setPayCurrency(c);
+    setPayAmount((a) => formatAmountInput(a.replace(/\s/g, ""), currencyDecimals(c)));
+  };
 
   return (
     <div className="space-y-6">
@@ -423,30 +651,59 @@ export default function ContractDetailPage() {
         {[
           {
             label: "Сумма договора",
-            value: `${fmt(contract.totalPriceUzs)} сум`,
+            value: money(contract.totalAmount, contract.totalPriceUzs, contract.currency),
+            sub:
+              contract.currency === "USD"
+                ? `≈ ${fmt(contract.totalPriceUzs)} сум`
+                : undefined,
             style: "border-[#1E3A8A]/20 bg-blue-50",
           },
           {
             label: "Первый взнос",
-            value: `${fmt(contract.firstPaymentUzs)} сум`,
+            value: money(
+              contract.firstPaymentAmount,
+              contract.firstPaymentUzs,
+              contract.currency,
+            ),
             style: "",
           },
           { label: "Срок", value: `${contract.termMonths} мес.`, style: "" },
           {
             label: "Оплачено",
-            value: `${fmt(contract.paidUzs)} сум`,
+            value: money(contract.paidAmount, contract.paidUzs, contract.currency),
+            sub:
+              contract.currency === "USD"
+                ? `≈ ${fmt(contract.paidUzs)} сум`
+                : undefined,
             style: "border-emerald-200 bg-emerald-50",
           },
           {
             label: "Остаток",
-            value: `${fmt(contract.remainingUzs)} сум`,
+            value: money(
+              contract.remainingAmount,
+              contract.remainingUzs,
+              contract.currency,
+            ),
+            sub:
+              contract.currency === "USD"
+                ? `≈ ${fmt(contract.remainingUzs)} сум`
+                : undefined,
             style: "border-orange-200 bg-orange-50",
           },
           {
-            label: "Долг тек. мес.",
-            value: `${fmt(contract.debtUzs)} сум`,
+            label: "Просрочено",
+            value: money(
+              contract.overdueAmount,
+              contract.overdueUzs ?? contract.debtUzs,
+              contract.currency,
+            ),
+            sub: contract.overdueDays
+              ? `${contract.overdueDays} дн. с ${day(contract.overdueSince)}`
+              : undefined,
             style:
-              Number(contract.debtUzs) > 0 ? "border-red-200 bg-red-50" : "",
+              Number(contract.overdueUzs ?? contract.debtUzs) > 0
+                ? "border-red-200 bg-red-50"
+                : "",
           },
         ].map((c) => (
           <div
@@ -459,6 +716,9 @@ export default function ContractDetailPage() {
             <p className="text-xs font-black text-slate-900 leading-tight">
               {c.value}
             </p>
+            {"sub" in c && c.sub && (
+              <p className="mt-0.5 text-[10px] font-bold text-slate-400">{c.sub}</p>
+            )}
           </div>
         ))}
       </div>
@@ -481,8 +741,15 @@ export default function ContractDetailPage() {
           <span>{METHOD_LABEL[contract.paymentMethod]}</span>
           <span>
             Скидка:{" "}
-            {contract.discountPercent > 0
-              ? `${contract.discountPercent}%`
+            {contract.discountPercent > 0 || (contract.discountAmount ?? 0) > 0
+              ? [
+                  contract.discountPercent > 0 ? `${contract.discountPercent}%` : "",
+                  (contract.discountAmount ?? 0) > 0
+                    ? formatMoney(contract.discountAmount ?? 0, contract.currency ?? "UZS")
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
               : "—"}
           </span>
         </div>
@@ -511,7 +778,7 @@ export default function ContractDetailPage() {
           <div className="p-5 space-y-3">
             {activeTab === "history" && (
               <>
-                {contract.status === "ACTIVE" && (
+                {canPay ? (
                   <form
                     onSubmit={handleAddPayment}
                     className="rounded-2xl bg-slate-50 border border-slate-100 p-4 space-y-2.5"
@@ -519,17 +786,41 @@ export default function ContractDetailPage() {
                     <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">
                       Внести платёж
                     </p>
+                    {payError && (
+                      <div className="rounded-xl border border-red-100 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
+                        {payError}
+                      </div>
+                    )}
                     <div className="flex gap-2">
                       <input
                         value={payAmount}
                         onChange={(e) =>
-                          setPayAmount(formatMoneyInput(e.target.value))
+                          setPayAmount(
+                            formatAmountInput(e.target.value, currencyDecimals(payCur)),
+                          )
                         }
                         placeholder="0"
-                        inputMode="numeric"
+                        inputMode="decimal"
                         required
-                        className="flex-1 h-9 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 focus:border-[#1E3A8A]"
+                        aria-label="Сумма платежа"
+                        className="min-w-0 flex-1 h-9 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 focus:border-[#1E3A8A]"
                       />
+                      <div className="flex shrink-0 rounded-xl border border-slate-200 bg-white p-0.5">
+                        {(["UZS", "USD"] as const).map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => choosePayCurrency(c)}
+                            className={`rounded-lg px-2.5 text-xs font-black transition ${
+                              payCur === c
+                                ? "bg-[#1E3A8A] text-white"
+                                : "text-slate-500 hover:bg-slate-100"
+                            }`}
+                          >
+                            {curSign(c)}
+                          </button>
+                        ))}
+                      </div>
                       <input
                         type="date"
                         value={payDate}
@@ -537,35 +828,116 @@ export default function ContractDetailPage() {
                         className="h-9 px-2 text-sm text-slate-900 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 focus:border-[#1E3A8A]"
                       />
                     </div>
+                    {payNeedsRate && (
+                      <div className="flex items-center gap-2 text-[11px] font-bold text-slate-500">
+                        <span>Курс</span>
+                        <input
+                          value={
+                            payRate ??
+                            (defaultRate ? formatAmountInput(String(defaultRate), 2) : "")
+                          }
+                          onChange={(e) => setPayRate(formatAmountInput(e.target.value, 2))}
+                          inputMode="decimal"
+                          placeholder="12 900"
+                          aria-label="Курс, сумов за 1 USD"
+                          className="w-28 h-8 px-2 text-sm font-bold text-slate-900 border border-slate-200 rounded-lg outline-none focus:border-[#1E3A8A] bg-white"
+                        />
+                        <span>сум за 1 $</span>
+                        <button
+                          type="button"
+                          onClick={() => void loadCbuRate((v) => setPayRate(v), payDate)}
+                          disabled={payRateLoading}
+                          className="ml-auto rounded-lg px-2 py-1 font-black text-[#1E3A8A] hover:bg-blue-50 disabled:opacity-50"
+                        >
+                          {payRateLoading ? "…" : "Курс ЦБ на дату"}
+                        </button>
+                      </div>
+                    )}
                     <div className="flex gap-2">
                       <select
                         value={payMethod}
-                        onChange={(e) =>
-                          setPayMethod(e.target.value as "CASH" | "P2P" | "BANK")
-                        }
+                        onChange={(e) => choosePayMethod(e.target.value as PaymentChannel)}
                         className="h-9 px-2 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
                         title="Касса (способ оплаты)"
                       >
-                        <option value="CASH">Наличные</option>
-                        <option value="P2P">Карта / P2P</option>
-                        <option value="BANK">Банк</option>
+                        {CHANNELS.map((m) => (
+                          <option
+                            key={m}
+                            value={m}
+                            disabled={m === "BALANCE" && !hasBalance}
+                          >
+                            {PAY_METHOD_LABEL[m]}
+                            {m === "BALANCE"
+                              ? hasBalance
+                                ? ` (${[
+                                    balance.USD > 0 ? formatMoney(balance.USD, "USD") : "",
+                                    balance.UZS > 0 ? formatMoney(balance.UZS, "UZS") : "",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" + ")})`
+                                : " (пусто)"
+                              : ""}
+                          </option>
+                        ))}
                       </select>
                       <input
                         value={payComment}
                         onChange={(e) => setPayComment(e.target.value)}
                         placeholder="Комментарий (необязательно)"
-                        className="flex-1 h-9 px-3 text-sm text-slate-900 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 focus:border-[#1E3A8A]"
+                        className="min-w-0 flex-1 h-9 px-3 text-sm text-slate-900 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 focus:border-[#1E3A8A]"
                       />
                     </div>
+                    {payNum > 0 && (
+                      <div className="space-y-0.5 rounded-xl border border-slate-100 bg-white px-3 py-2 text-[11px] font-bold text-slate-600">
+                        {payCur !== contractCur && (
+                          <p>
+                            По договору:{" "}
+                            <b className="text-slate-900">
+                              {formatMoney(payInContract, contractCur)}
+                            </b>
+                          </p>
+                        )}
+                        {payNeedsRate && (
+                          <p className="text-slate-400">
+                            ≈ {formatMoney(convertAmount(payNum, payCur, "UZS", payRateNum), "UZS")}
+                          </p>
+                        )}
+                        {payFromBalanceShort ? (
+                          <p className="text-red-600">
+                            На балансе клиента только {formatMoney(balance[payCur], payCur)}
+                          </p>
+                        ) : payExcess > 0 ? (
+                          payMethod === "BALANCE" ? (
+                            <p className="text-red-600">
+                              Больше остатка по договору ({formatMoney(remaining, contractCur)})
+                            </p>
+                          ) : (
+                            <p className="text-amber-700">
+                              В договор {formatMoney(payNum - payExcess, payCur)}, остаток{" "}
+                              {formatMoney(payExcess, payCur)} уйдёт на баланс клиента
+                            </p>
+                          )
+                        ) : (
+                          <p className="text-slate-400">
+                            Остаток после оплаты:{" "}
+                            {formatMoney(Math.max(0, remaining - payInContract), contractCur)}
+                          </p>
+                        )}
+                      </div>
+                    )}
                     <button
                       type="submit"
-                      disabled={payLoading}
+                      disabled={payLoading || payBlocked}
                       className="w-full py-2.5 rounded-xl bg-[#F97316] text-white text-sm font-black disabled:opacity-50 hover:bg-orange-600 transition"
                     >
                       {payLoading ? "Сохранение…" : "Добавить платёж"}
                     </button>
                   </form>
-                )}
+                ) : contract.status === "COMPLETED" ? (
+                  <p className="rounded-2xl border border-emerald-100 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-700">
+                    Договор оплачен полностью
+                  </p>
+                ) : null}
 
                 {contract.payments.length === 0 ? (
                   <p className="text-sm text-slate-400 text-center py-6">
@@ -581,21 +953,76 @@ export default function ContractDetailPage() {
                         <p className="text-[10px] font-black uppercase tracking-widest text-[#1E3A8A]">
                           Изменение платежа
                         </p>
+                        {payEditError && (
+                          <div className="rounded-xl border border-red-100 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
+                            {payEditError}
+                          </div>
+                        )}
+                        {(payAmountOf(p) < 0 || (p.overpayments?.length ?? 0) > 0) && (
+                          <p className="text-[11px] font-bold text-amber-700">
+                            {payAmountOf(p) < 0
+                              ? "Сумму возврата изменить нельзя: удалите его и оформите заново."
+                              : "Часть платежа ушла на баланс клиента: сумму изменить нельзя, только удалить и внести заново."}
+                          </p>
+                        )}
                         <div className="flex gap-2">
-                          <input
-                            value={payEditAmount}
-                            onChange={(e) =>
-                              setPayEditAmount(formatMoneyInput(e.target.value))
-                            }
-                            inputMode="numeric"
-                            className="flex-1 h-9 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A] bg-white"
-                          />
+                          <div className="relative flex-1">
+                            <input
+                              value={payEditAmount}
+                              onChange={(e) =>
+                                setPayEditAmount(
+                                  formatAmountInput(
+                                    e.target.value,
+                                    currencyDecimals(payCurrencyOf(p)),
+                                  ),
+                                )
+                              }
+                              disabled={
+                                payAmountOf(p) < 0 || (p.overpayments?.length ?? 0) > 0
+                              }
+                              inputMode="decimal"
+                              className="w-full h-9 pl-3 pr-10 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A] bg-white disabled:bg-slate-100 disabled:text-slate-500"
+                            />
+                            <span className="absolute right-3 top-2 text-xs font-black text-slate-400">
+                              {curSign(payCurrencyOf(p))}
+                            </span>
+                          </div>
                           <input
                             type="date"
                             value={payEditDate}
                             onChange={(e) => setPayEditDate(e.target.value)}
                             className="h-9 px-2 text-sm text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A] bg-white"
                           />
+                        </div>
+                        <div className="flex gap-2">
+                          <select
+                            value={payEditMethod}
+                            onChange={(e) =>
+                              setPayEditMethod(e.target.value as PaymentChannel)
+                            }
+                            className="h-9 px-2 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A] bg-white"
+                          >
+                            {CHANNELS.map((m) => (
+                              <option key={m} value={m}>
+                                {PAY_METHOD_LABEL[m]}
+                              </option>
+                            ))}
+                          </select>
+                          {(payCurrencyOf(p) === "USD" || contractCur === "USD") && (
+                            <input
+                              value={payEditRate}
+                              onChange={(e) =>
+                                setPayEditRate(formatAmountInput(e.target.value, 2))
+                              }
+                              disabled={
+                                payAmountOf(p) < 0 || (p.overpayments?.length ?? 0) > 0
+                              }
+                              inputMode="decimal"
+                              placeholder="Курс"
+                              title="Курс, сумов за 1 USD"
+                              className="w-28 h-9 px-2 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A] bg-white disabled:bg-slate-100"
+                            />
+                          )}
                         </div>
                         <input
                           value={payEditComment}
@@ -628,28 +1055,44 @@ export default function ContractDetailPage() {
                           {i + 1}
                         </span>
                         <div className="flex-1 min-w-0">
-                          <p className="font-black text-slate-900 text-sm">
-                            {fmt(p.amountUzs)} сум
+                          <p
+                            className={`font-black text-sm ${payAmountOf(p) < 0 ? "text-red-600" : "text-slate-900"}`}
+                          >
+                            {payAmountOf(p) < 0 ? "Возврат " : ""}
+                            {formatMoney(Math.abs(payAmountOf(p)), payCurrencyOf(p))}
+                            {payCurrencyOf(p) !== contractCur && p.contractAmount != null && (
+                              <span className="ml-1.5 text-[11px] font-bold text-slate-400">
+                                = {formatMoney(Math.abs(p.contractAmount), contractCur)}
+                              </span>
+                            )}
+                            {payCurrencyOf(p) === "USD" && contractCur === "USD" && (
+                              <span className="ml-1.5 text-[11px] font-bold text-slate-400">
+                                ≈ {fmt(Math.abs(Number(p.amountUzs)))} сум
+                              </span>
+                            )}
                           </p>
+                          {(p.overpayments ?? []).map((o) => (
+                            <p key={o.id} className="text-[11px] font-bold text-amber-700">
+                              + {formatMoney(o.amount, o.currency)} на баланс клиента
+                            </p>
+                          ))}
                           <p className="text-xs text-slate-400">
                             {new Date(p.paidAt).toLocaleDateString("ru-RU")}
+                            {p.exchangeRate &&
+                            (payCurrencyOf(p) === "USD" || contractCur === "USD")
+                              ? ` · курс ${fmt(p.exchangeRate)}`
+                              : ""}
                             {p.comment ? ` · ${p.comment}` : ""}
                           </p>
                         </div>
                         <span
                           className={`text-[10px] font-black px-2 py-0.5 rounded-full text-white ${
-                            p.method === "BANK"
-                              ? "bg-orange-500"
-                              : p.method === "P2P"
-                                ? "bg-blue-600"
-                                : "bg-emerald-600"
+                            PAY_METHOD_STYLE[p.method ?? "CASH"] ?? "bg-slate-400"
                           }`}
                         >
-                          {p.method === "BANK"
-                            ? "Банк"
-                            : p.method === "P2P"
-                              ? "Карта / P2P"
-                              : "Наличные"}
+                          {payAmountOf(p) < 0 && p.method === "BALANCE"
+                            ? "На баланс"
+                            : (PAY_METHOD_LABEL[p.method ?? "CASH"] ?? p.method)}
                         </span>
                         <button
                           onClick={() => startPayEdit(p)}
@@ -692,9 +1135,14 @@ export default function ContractDetailPage() {
                           <input
                             value={schedAmount}
                             onChange={(e) =>
-                              setSchedAmount(formatMoneyInput(e.target.value))
+                              setSchedAmount(
+                                formatAmountInput(
+                                  e.target.value,
+                                  currencyDecimals(contract.currency ?? "UZS"),
+                                ),
+                              )
                             }
-                            inputMode="numeric"
+                            inputMode="decimal"
                             className="flex-1 h-9 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A] bg-white"
                           />
                           <input
@@ -723,14 +1171,36 @@ export default function ContractDetailPage() {
                     ) : (
                       <div
                         key={item.id}
-                        className={`group flex items-center gap-3 p-3 rounded-2xl text-sm ${item.isPaid ? "bg-emerald-50" : "bg-slate-50"}`}
+                        className={`group flex items-center gap-3 p-3 rounded-2xl text-sm ${
+                          item.isPaid
+                            ? "bg-emerald-50"
+                            : (item.paidAmount ?? 0) > 0
+                              ? "bg-amber-50"
+                              : new Date(item.dueDate) < new Date()
+                                ? "bg-red-50/70"
+                                : "bg-slate-50"
+                        }`}
                       >
                         {item.isPaid ? (
                           <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
                         ) : (
-                          <Clock className="h-4 w-4 text-slate-300 shrink-0" />
+                          <Clock
+                            className={`h-4 w-4 shrink-0 ${
+                              (item.paidAmount ?? 0) > 0
+                                ? "text-amber-500"
+                                : new Date(item.dueDate) < new Date()
+                                  ? "text-red-400"
+                                  : "text-slate-300"
+                            }`}
+                          />
                         )}
-                        <span className="text-slate-400 text-xs w-24 shrink-0">
+                        <span
+                          className={`text-xs w-24 shrink-0 ${
+                            !item.isPaid && new Date(item.dueDate) < new Date()
+                              ? "font-bold text-red-500"
+                              : "text-slate-400"
+                          }`}
+                        >
                           {new Date(item.dueDate).toLocaleDateString("ru-RU", {
                             day: "2-digit",
                             month: "short",
@@ -740,7 +1210,24 @@ export default function ContractDetailPage() {
                         <span
                           className={`flex-1 font-black ${item.isPaid ? "text-emerald-600" : "text-slate-900"}`}
                         >
-                          {fmt(item.amountUzs)} сум
+                          {money(item.amount, item.amountUzs, contract.currency)}
+                          {contract.currency === "USD" && (
+                            <span className="ml-1.5 text-[11px] font-bold text-slate-400">
+                              ≈ {fmt(item.amountUzs)} сум
+                            </span>
+                          )}
+                          {!item.isPaid && (item.paidAmount ?? 0) > 0 && (
+                            <span className="block text-[11px] font-bold text-amber-700">
+                              оплачено {formatMoney(item.paidAmount ?? 0, contractCur)}, осталось{" "}
+                              {formatMoney(
+                                Math.max(
+                                  0,
+                                  (item.amount ?? Number(item.amountUzs)) - (item.paidAmount ?? 0),
+                                ),
+                                contractCur,
+                              )}
+                            </span>
+                          )}
                         </span>
                         {item.isPaid && item.paidAt && (
                           <span className="text-xs text-slate-400">
@@ -778,21 +1265,87 @@ export default function ContractDetailPage() {
               <div>
                 <p className="font-black text-slate-900">
                   {contract.customer.name}
+                  {contract.customer.type === "LEGAL" && (
+                    <span className="ml-2 rounded-md bg-slate-100 px-1.5 py-0.5 align-middle text-[10px] font-black uppercase text-slate-500">
+                      Юр. лицо
+                    </span>
+                  )}
                 </p>
                 <p className="text-sm text-slate-500">
-                  {contract.customer.phone}
+                  {[contract.customer.phone, ...(contract.customer.extraPhones ?? [])]
+                    .map((p) => formatPhoneNumber(p))
+                    .join(", ")}
                 </p>
               </div>
             </div>
+            {hasBalance && (
+              <div className="mb-4 rounded-2xl border border-amber-100 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">
+                На балансе клиента:{" "}
+                {[
+                  balance.USD > 0 ? formatMoney(balance.USD, "USD") : "",
+                  balance.UZS > 0 ? formatMoney(balance.UZS, "UZS") : "",
+                ]
+                  .filter(Boolean)
+                  .join(" и ")}
+                {canPay ? ". Можно зачесть: способ оплаты «С баланса»." : ""}
+              </div>
+            )}
             <div className="space-y-2 text-sm">
-              {contract.customer.passportSeries && (
-                <InfoRow
-                  label="Паспорт"
-                  value={`${contract.customer.passportSeries} ${contract.customer.passportNumber ?? ""}`}
-                />
-              )}
-              {contract.customer.pinfl && (
-                <InfoRow label="ПИНФЛ" value={contract.customer.pinfl} />
+              {contract.customer.type === "LEGAL" ? (
+                <>
+                  {contract.customer.inn && (
+                    <InfoRow label="ИНН" value={contract.customer.inn} />
+                  )}
+                  {contract.customer.directorName && (
+                    <InfoRow label="Директор" value={contract.customer.directorName} />
+                  )}
+                  {contract.customer.bankName && (
+                    <InfoRow label="Банк" value={contract.customer.bankName} />
+                  )}
+                  {contract.customer.bankMfo && (
+                    <InfoRow label="МФО" value={contract.customer.bankMfo} />
+                  )}
+                  {contract.customer.bankAccount && (
+                    <InfoRow label="Р/с" value={contract.customer.bankAccount} />
+                  )}
+                </>
+              ) : (
+                <>
+                  {(contract.customer.passportSeries ||
+                    contract.customer.passportNumber) && (
+                    <InfoRow
+                      label="Паспорт"
+                      value={`${contract.customer.passportSeries ?? ""} ${contract.customer.passportNumber ?? ""}`.trim()}
+                    />
+                  )}
+                  {(contract.customer.passportIssuedBy ||
+                    contract.customer.passportIssuedAt) && (
+                    <InfoRow
+                      label="Выдан"
+                      value={[
+                        contract.customer.passportIssuedBy,
+                        day(contract.customer.passportIssuedAt),
+                      ]
+                        .filter(Boolean)
+                        .join(", ")}
+                    />
+                  )}
+                  {contract.customer.passportExpiresAt && (
+                    <InfoRow
+                      label="Действителен до"
+                      value={day(contract.customer.passportExpiresAt)}
+                    />
+                  )}
+                  {contract.customer.birthDate && (
+                    <InfoRow
+                      label="Дата рождения"
+                      value={day(contract.customer.birthDate)}
+                    />
+                  )}
+                  {contract.customer.pinfl && (
+                    <InfoRow label="ПИНФЛ" value={contract.customer.pinfl} />
+                  )}
+                </>
               )}
               {contract.customer.address && (
                 <InfoRow label="Адрес" value={contract.customer.address} />
@@ -858,6 +1411,21 @@ export default function ContractDetailPage() {
                   "ru-RU",
                 )}
               />
+              <InfoRow
+                label="Валюта"
+                value={
+                  contract.currency === "USD"
+                    ? `USD, курс ${fmt(contract.exchangeRate)} сум`
+                    : "Сум"
+                }
+              />
+              {contract.pricePerM2 != null && contract.pricePerM2 > 0 && (
+                <InfoRow
+                  label="Цена 1 м² по договору"
+                  value={formatMoney(contract.pricePerM2, contract.currency ?? "UZS")}
+                />
+              )}
+              <InfoRow label="Пени" value={penaltyText(contract, settings)} />
               <InfoRow
                 label="Ответственный"
                 value={contract.manager?.name ?? "—"}
@@ -935,25 +1503,50 @@ export default function ContractDetailPage() {
               )}
 
               <div className="grid grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Номер договора
+                  </span>
+                  <input
+                    value={edNumber}
+                    onChange={(e) => setEdNumber(e.target.value)}
+                    className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
+                  />
+                </label>
+                {contract.currency === "USD" ? (
+                  <label className="space-y-1">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                      Курс, сум за 1 $
+                    </span>
+                    <input
+                      value={edRate}
+                      onChange={(e) => setEdRate(formatAmountInput(e.target.value, 2))}
+                      inputMode="decimal"
+                      className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
+                    />
+                  </label>
+                ) : (
+                  <div />
+                )}
                 <label className="col-span-2 space-y-1">
                   <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-                    Сумма договора (сум)
+                    Сумма договора ({edCur})
                   </span>
                   <input
                     value={edTotal}
-                    onChange={(e) => setEdTotal(formatMoneyInput(e.target.value))}
-                    inputMode="numeric"
+                    onChange={(e) => setEdTotal(formatAmountInput(e.target.value, edDp))}
+                    inputMode="decimal"
                     className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
                   />
                 </label>
                 <label className="space-y-1">
                   <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-                    Первый взнос (сум)
+                    Первый взнос ({edCur})
                   </span>
                   <input
                     value={edFirst}
-                    onChange={(e) => setEdFirst(formatMoneyInput(e.target.value))}
-                    inputMode="numeric"
+                    onChange={(e) => setEdFirst(formatAmountInput(e.target.value, edDp))}
+                    inputMode="decimal"
                     className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
                   />
                 </label>
@@ -979,6 +1572,17 @@ export default function ContractDetailPage() {
                     max={100}
                     value={edDiscount}
                     onChange={(e) => setEdDiscount(e.target.value)}
+                    className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Скидка ({edCur})
+                  </span>
+                  <input
+                    value={edDiscountAmt}
+                    onChange={(e) => setEdDiscountAmt(formatAmountInput(e.target.value, edDp))}
+                    inputMode="decimal"
                     className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
                   />
                 </label>
@@ -1014,6 +1618,29 @@ export default function ContractDetailPage() {
                     ))}
                   </select>
                 </label>
+                <div className="col-span-2 grid grid-cols-3 gap-3 rounded-xl border border-slate-100 p-3">
+                  <p className="col-span-3 text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Пени (пусто — как в настройках проекта)
+                  </p>
+                  {(
+                    [
+                      ["% в день", edPenaltyRate, setEdPenaltyRate, settings?.penaltyRatePerDay],
+                      ["Льгота, дн.", edPenaltyGrace, setEdPenaltyGrace, settings?.penaltyGraceDays],
+                      ["Не более, %", edPenaltyMax, setEdPenaltyMax, settings?.penaltyMaxPercent],
+                    ] as const
+                  ).map(([label, value, setter, def]) => (
+                    <label key={label} className="space-y-1">
+                      <span className="text-[10px] font-bold text-slate-500">{label}</span>
+                      <input
+                        value={value}
+                        onChange={(e) => setter(e.target.value.replace(/[^\d.,]/g, ""))}
+                        placeholder={def != null ? String(def) : "—"}
+                        inputMode="decimal"
+                        className="w-full h-9 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
+                      />
+                    </label>
+                  ))}
+                </div>
                 <label className="col-span-2 space-y-1">
                   <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
                     Примечание
@@ -1028,7 +1655,8 @@ export default function ContractDetailPage() {
 
               <div className="rounded-xl bg-amber-50 border border-amber-100 px-3 py-2 text-[11px] font-bold leading-snug text-amber-800">
                 Изменение первого взноса автоматически поправит платёж
-                «Первоначальный взнос». График платежей при смене суммы/срока
+                «Первоначальный взнос». Новый курс пересчитает суммы в сумах
+                по договору и графику. График платежей при смене суммы/срока
                 не пересобирается — при необходимости отредактируйте строки
                 графика вручную на вкладке «График». Статус «Отменён»
                 освободит квартиру.
@@ -1088,36 +1716,85 @@ export default function ContractDetailPage() {
               )}
               <div className="rounded-xl bg-slate-50 px-3 py-2 text-sm font-medium text-slate-600">
                 Оплачено по договору:{" "}
-                <b className="text-slate-900">{fmt(contract.paidUzs)} сум</b>
+                <b className="text-slate-900">
+                  {money(contract.paidAmount, contract.paidUzs, contract.currency)}
+                </b>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <label className="space-y-1">
                   <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
                     Сумма возврата
                   </span>
-                  <input
-                    value={cancelRefund}
-                    onChange={(e) => setCancelRefund(formatMoneyInput(e.target.value))}
-                    inputMode="numeric"
-                    className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-red-400"
-                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      value={cancelRefund}
+                      onChange={(e) =>
+                        setCancelRefund(
+                          formatAmountInput(e.target.value, currencyDecimals(cancelCurrency)),
+                        )
+                      }
+                      inputMode="decimal"
+                      className="min-w-0 flex-1 h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-red-400"
+                    />
+                    <select
+                      value={cancelCurrency}
+                      onChange={(e) => {
+                        const c = e.target.value as Currency;
+                        setCancelCurrency(c);
+                        setCancelRefund((v) => formatAmountInput(v, currencyDecimals(c)));
+                      }}
+                      aria-label="Валюта возврата"
+                      className="h-10 px-1.5 text-sm font-black text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-red-400"
+                    >
+                      <option value="UZS">сум</option>
+                      <option value="USD">$</option>
+                    </select>
+                  </div>
                 </label>
                 <label className="space-y-1">
                   <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-                    Из кассы
+                    Куда вернуть
                   </span>
                   <select
                     value={cancelMethod}
-                    onChange={(e) =>
-                      setCancelMethod(e.target.value as "CASH" | "P2P" | "BANK")
-                    }
+                    onChange={(e) => setCancelMethod(e.target.value as PaymentChannel)}
                     className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-red-400"
                   >
-                    <option value="CASH">Наличные</option>
-                    <option value="P2P">Карта / P2P</option>
-                    <option value="BANK">Банк</option>
+                    {CHANNELS.map((m) => (
+                      <option key={m} value={m}>
+                        {m === "BALANCE" ? "На баланс клиента" : `Из кассы: ${PAY_METHOD_LABEL[m]}`}
+                      </option>
+                    ))}
                   </select>
                 </label>
+                {(cancelCurrency === "USD" || contract.currency === "USD") && (
+                  <label className="col-span-2 space-y-1">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                      Курс, сум за 1 $
+                    </span>
+                    <div className="flex gap-2">
+                      <input
+                        value={cancelRate}
+                        onChange={(e) => setCancelRate(formatAmountInput(e.target.value, 2))}
+                        inputMode="decimal"
+                        className="min-w-0 flex-1 h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-red-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void loadCbuRate(
+                            (v) => setCancelRate(v),
+                            new Date().toISOString().split("T")[0],
+                          )
+                        }
+                        disabled={payRateLoading}
+                        className="rounded-xl border border-slate-200 px-3 text-xs font-black text-[#1E3A8A] hover:bg-blue-50 disabled:opacity-50"
+                      >
+                        Курс ЦБ
+                      </button>
+                    </div>
+                  </label>
+                )}
                 <label className="col-span-2 space-y-1">
                   <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
                     Причина (необязательно)
@@ -1132,9 +1809,11 @@ export default function ContractDetailPage() {
               </div>
               <div className="rounded-xl border border-amber-100 bg-amber-50 px-3 py-2 text-[11px] font-bold leading-snug text-amber-800">
                 Договор станет «Отменён», квартира{" "}
-                <b>{contract.apartment?.number ?? ""}</b> освободится, а возврат
-                уменьшит баланс кассы и прибыль. Оставьте сумму 0, чтобы
-                расторгнуть без возврата.
+                <b>{contract.apartment?.number ?? ""}</b> освободится.{" "}
+                {cancelMethod === "BALANCE"
+                  ? "Деньги останутся на балансе клиента: их можно зачесть в оплату другого договора."
+                  : "Возврат уменьшит баланс кассы и прибыль."}{" "}
+                Оставьте сумму 0, чтобы расторгнуть без возврата.
               </div>
             </div>
 
@@ -1162,6 +1841,20 @@ export default function ContractDetailPage() {
         </div>
       )}
     </div>
+  );
+}
+
+function penaltyText(c: Contract, s: CrmSettings | null): string {
+  const own = c.penaltyRatePerDay != null;
+  const rate = own ? c.penaltyRatePerDay : s?.penaltyRatePerDay;
+  if (!rate) return own ? "Без пени" : "Не настроены";
+  const grace = c.penaltyGraceDays ?? s?.penaltyGraceDays ?? 0;
+  const max = c.penaltyMaxPercent ?? s?.penaltyMaxPercent;
+  return (
+    `${rate}% в день` +
+    (grace ? `, льгота ${grace} дн.` : "") +
+    (max ? `, не более ${max}%` : "") +
+    (own ? "" : " (проект)")
   );
 }
 
