@@ -1,0 +1,262 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { crmApi, type CrmProject, type CrmQuery, type Currency } from "@/lib/crm-api";
+import { formatMoney } from "@/lib/currency";
+
+export const inputCls =
+  "h-10 px-3 text-sm font-bold text-slate-900 bg-white border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 focus:border-[#1E3A8A]";
+
+export const fmtNum = (v: number | string | null | undefined) =>
+  Number(v ?? 0).toLocaleString("ru-RU", { maximumFractionDigits: 2 });
+
+/** 1 договор, 2 договора, 5 договоров. */
+export function plural(n: number, forms: [string, string, string]): string {
+  const a = Math.abs(n) % 100;
+  const b = a % 10;
+  const f = a > 10 && a < 20 ? forms[2] : b === 1 ? forms[0] : b >= 2 && b <= 4 ? forms[1] : forms[2];
+  return `${n} ${f}`;
+}
+export const CONTRACTS_FORMS: [string, string, string] = ["договор", "договора", "договоров"];
+export const OPS_FORMS: [string, string, string] = ["операция", "операции", "операций"];
+
+export const fmtDate = (v: string | null | undefined) =>
+  v ? new Date(v).toLocaleDateString("ru-RU") : "—";
+
+/** Сумма в валюте договора; для USD — с эквивалентом в сумах второй строкой. */
+export function MoneyCell({
+  amount,
+  uzs,
+  currency,
+  className = "",
+}: {
+  amount: number;
+  uzs?: number;
+  currency: Currency;
+  className?: string;
+}) {
+  return (
+    <span className={`whitespace-nowrap ${className}`}>
+      {formatMoney(amount, currency)}
+      {currency === "USD" && uzs != null && (
+        <span className="block text-[11px] font-medium text-slate-400">
+          ≈ {fmtNum(uzs)} сум
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Сумма в сумах и в долларах одной строкой, без нулевых частей. */
+export function bothCurrencies(v: Record<Currency, number>): string {
+  const parts = [
+    v.UZS ? formatMoney(v.UZS, "UZS") : "",
+    v.USD ? formatMoney(v.USD, "USD") : "",
+  ].filter(Boolean);
+  return parts.length ? parts.join(" + ") : "0";
+}
+
+/**
+ * Загрузка данных раздела по параметрам. Пока идёт новый запрос, остаются
+ * прежние данные (loading = true), чтобы таблица не мигала.
+ */
+export function useCrmQuery<T>(
+  fetcher: (q: CrmQuery) => Promise<T>,
+  query: CrmQuery,
+  reload = 0,
+) {
+  const key = JSON.stringify({ query, reload });
+  const [state, setState] = useState<{ key: string; data?: T; error?: string }>({
+    key: "",
+  });
+  useEffect(() => {
+    let alive = true;
+    const { query: q } = JSON.parse(key) as { query: CrmQuery };
+    fetcher(q).then(
+      (data) => {
+        if (alive) setState({ key, data });
+      },
+      (e: unknown) => {
+        if (alive)
+          setState((s) => ({
+            key,
+            data: s.data,
+            error: e instanceof Error ? e.message : "Ошибка загрузки",
+          }));
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [fetcher, key]);
+  return {
+    data: state.data,
+    error: state.key === key ? state.error : undefined,
+    loading: state.key !== key,
+  };
+}
+
+/** Проекты с CRM; null — ещё грузятся. */
+export function useCrmProjects() {
+  const [projects, setProjects] = useState<CrmProject[] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    crmApi.projects().then(
+      (p) => alive && setProjects(p),
+      () => alive && setProjects([]),
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return projects;
+}
+
+export function SearchBox({
+  onSearch,
+  placeholder,
+}: {
+  onSearch: (v: string) => void;
+  placeholder: string;
+}) {
+  const [value, setValue] = useState("");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
+  return (
+    <div className="relative min-w-[220px] flex-1">
+      <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+      <input
+        value={value}
+        onChange={(e) => {
+          const v = e.target.value;
+          setValue(v);
+          if (timer.current) clearTimeout(timer.current);
+          timer.current = setTimeout(() => onSearch(v.trim()), 400);
+        }}
+        placeholder={placeholder}
+        className={`${inputCls} w-full pl-10 font-medium`}
+      />
+    </div>
+  );
+}
+
+export function ProjectSelect({
+  projects,
+  value,
+  onChange,
+}: {
+  projects: CrmProject[];
+  value: number | "";
+  onChange: (v: number | "") => void;
+}) {
+  return (
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value ? Number(e.target.value) : "")}
+      className={inputCls}
+      aria-label="Проект"
+    >
+      <option value="">Все проекты</option>
+      {projects.map((p) => (
+        <option key={p.id} value={p.id}>
+          {p.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+export function SummaryCard({
+  label,
+  value,
+  sub,
+  tone = "text-slate-900",
+}: {
+  label: string;
+  value: string;
+  sub?: string;
+  tone?: string;
+}) {
+  return (
+    <div className="rounded-[1.5rem] border border-slate-100 bg-white p-5 shadow-sm">
+      <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">
+        {label}
+      </p>
+      <p className={`mt-1 text-lg font-black leading-tight ${tone}`}>{value}</p>
+      {sub && <p className="mt-0.5 text-[11px] font-bold text-slate-400">{sub}</p>}
+    </div>
+  );
+}
+
+export function Pager({
+  page,
+  total,
+  limit,
+  onPage,
+}: {
+  page: number;
+  total: number;
+  limit: number;
+  onPage: (p: number) => void;
+}) {
+  const pages = Math.max(1, Math.ceil(total / limit));
+  if (pages <= 1) return null;
+  return (
+    <div className="flex items-center justify-between border-t border-slate-100 px-5 py-3 text-xs font-bold text-slate-500">
+      <span>
+        {(page - 1) * limit + 1}–{Math.min(total, page * limit)} из {total}
+      </span>
+      <div className="flex items-center gap-1">
+        <button
+          onClick={() => onPage(page - 1)}
+          disabled={page <= 1}
+          className="rounded-lg p-1.5 hover:bg-slate-100 disabled:opacity-30"
+          aria-label="Назад"
+        >
+          <ChevronLeft className="h-4 w-4" />
+        </button>
+        <span className="px-2">
+          {page} / {pages}
+        </span>
+        <button
+          onClick={() => onPage(page + 1)}
+          disabled={page >= pages}
+          className="rounded-lg p-1.5 hover:bg-slate-100 disabled:opacity-30"
+          aria-label="Вперёд"
+        >
+          <ChevronRight className="h-4 w-4" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Нет ни одного проекта, где этот раздел доступен. */
+export function NoCrmProjects({ what }: { what: string }) {
+  return (
+    <div className="mx-auto max-w-lg rounded-[2rem] border border-slate-100 bg-white p-10 text-center shadow-sm">
+      <p className="text-lg font-black text-slate-900">{what} пока недоступны</p>
+      <p className="mt-2 text-sm font-medium text-slate-500">
+        Раздел собирает данные всех проектов на тарифе Ultra, где у вас есть
+        доступ. Подключите Ultra или попросите владельца проекта выдать права.
+      </p>
+      <Link
+        href="/dashboard/projects"
+        className="mt-5 inline-flex rounded-2xl bg-[#1E3A8A] px-5 py-2.5 text-sm font-black text-white"
+      >
+        К проектам
+      </Link>
+    </div>
+  );
+}
+
+/** Ссылка на карточку договора внутри проекта. */
+export const contractHref = (projectId: number, contractId: number) =>
+  `/dashboard/projects/${projectId}/contracts/${contractId}`;

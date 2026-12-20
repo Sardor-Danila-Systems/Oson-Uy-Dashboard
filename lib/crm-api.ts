@@ -909,3 +909,157 @@ export interface BalanceTopUpBody {
   paidAt: string;
   comment?: string;
 }
+
+// ── Сквозные разделы по всем проектам (/crm/...) ─────────────────────────────
+
+export interface CrmProject {
+  id: number;
+  name: string;
+  permissions: PermMap;
+}
+
+export interface CrmContractRow {
+  id: number;
+  projectId: number;
+  project: { id: number; name: string };
+  number: string;
+  status: ContractStatus;
+  paymentMethod: PaymentMethod;
+  currency: Currency;
+  exchangeRate: number | null;
+  totalAmount: number;
+  totalPriceUzs: number;
+  firstPaymentAmount: number;
+  monthlyAmount: number | null;
+  termMonths: number;
+  contractDate: string;
+  customer: { id: number; name: string; phone: string; type?: CustomerType };
+  apartment: { id: number; number: string; floor: number; sectionKey: string | null };
+  manager: { id: number; name: string } | null;
+  paidAmount: number;
+  remainingAmount: number;
+  overdueAmount: number;
+  overdueSince: string | null;
+  overdueDays: number;
+  paidUzs: number;
+  remainingUzs: number;
+  overdueUzs: number;
+}
+
+interface CurrencyTotals {
+  count: number;
+  total: number;
+  paid: number;
+  remaining: number;
+  overdue: number;
+}
+
+export interface CrmContractsResponse {
+  items: CrmContractRow[];
+  total: number;
+  page: number;
+  limit: number;
+  summary: {
+    count: number;
+    overdueCount: number;
+    totalUzs: number;
+    paidUzs: number;
+    remainingUzs: number;
+    overdueUzs: number;
+    byCurrency: Record<Currency, CurrencyTotals>;
+  };
+}
+
+export interface CrmPaymentRow {
+  id: number;
+  paidAt: string;
+  currency: Currency;
+  amount: number;
+  exchangeRate: number | null;
+  amountUzs: number;
+  contractAmount: number;
+  method: PaymentChannel;
+  type: CustomerPaymentType;
+  comment: string | null;
+  balanceSourceId: number | null;
+  customer: { id: number; name: string; phone: string; projectId: number };
+  contract: { id: number; number: string; currency: Currency } | null;
+  project: { id: number; name: string };
+}
+
+export interface CrmPaymentsResponse {
+  items: CrmPaymentRow[];
+  total: number;
+  page: number;
+  limit: number;
+  summary: {
+    count: number;
+    receivedUzs: number;
+    receivedByCurrency: CurrencyBalance;
+    byMethod: Record<PaymentChannel, { sumUzs: number; count: number }>;
+  };
+}
+
+export interface CrmOverdueItem {
+  /** null — недоплата первоначального взноса. */
+  id: number | null;
+  dueDate: string;
+  amount: number;
+  paidAmount: number;
+  left: number;
+  leftUzs: number;
+  days: number;
+}
+
+export interface CrmDebtorRow {
+  contractId: number;
+  number: string;
+  project: { id: number; name: string };
+  customer: { id: number; name: string; phone: string; extraPhones?: string[] };
+  apartment: { number: string; sectionKey: string | null; floor: number };
+  manager: { id: number; name: string } | null;
+  currency: Currency;
+  exchangeRate: number | null;
+  totalAmount: number;
+  totalUzs: number;
+  paidAmount: number;
+  paidUzs: number;
+  remainingAmount: number;
+  overdueAmount: number;
+  overdueUzs: number;
+  overdueDays: number;
+  overdueSince: string | null;
+  lastPaymentAt: string | null;
+  nextDue: { dueDate: string; left: number } | null;
+  overdueItems: CrmOverdueItem[];
+}
+
+export interface CrmDebtorsResponse {
+  buckets: { d30: number; d60: number; d90: number; d90p: number };
+  totalUzs: number;
+  byCurrency: CurrencyBalance;
+  count: number;
+  rows: CrmDebtorRow[];
+}
+
+const qs = (params: Record<string, string | number | boolean | undefined>) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === "" || v === false) continue;
+    p.set(k, String(v));
+  }
+  const s = p.toString();
+  return s ? `?${s}` : "";
+};
+
+export type CrmQuery = Record<string, string | number | boolean | undefined>;
+
+export const crmApi = {
+  projects: () => apiFetch<CrmProject[]>("/crm/projects"),
+  contracts: (q: CrmQuery) =>
+    apiFetch<CrmContractsResponse>(`/crm/contracts${qs(q)}`),
+  payments: (q: CrmQuery) =>
+    apiFetch<CrmPaymentsResponse>(`/crm/payments${qs(q)}`),
+  debtors: (q: CrmQuery) =>
+    apiFetch<CrmDebtorsResponse>(`/crm/debtors${qs(q)}`),
+};
