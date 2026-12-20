@@ -17,10 +17,30 @@ import {
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { apiFetch } from "@/lib/api";
-import { formatMoneyInput, formatUzs, parseMoneyInput } from "@/lib/currency";
+import {
+  currencyDecimals,
+  formatAmountInput,
+  formatMoney,
+  formatMoneyInput,
+  formatUzs,
+  parseAmountInput,
+  parseMoneyInput,
+} from "@/lib/currency";
 import { formatPhoneInput, formatPhoneNumber, phoneDigitsOnly } from "@/lib/format";
 import { hasUltimateWorkspaceAccess } from "@/lib/subscription-access";
-import { contractsApi, type Customer } from "@/lib/crm-api";
+import {
+  contractsApi,
+  crmSettingsApi,
+  customersApi,
+  PAY_METHOD_LABEL,
+  type Currency,
+  type CurrencyBalance,
+  type Customer,
+  type CustomerBalanceEntry,
+  type CustomerBalanceResponse,
+  type PayMethod,
+  type PaymentChannel,
+} from "@/lib/crm-api";
 import CustomerProfileFields, {
   CustomerTypeToggle,
   draftFromCustomer,
@@ -65,6 +85,8 @@ type CustomerRow = Partial<
     sectionKey?: string | null;
   } | null;
   finance?: CustomerFinance | null;
+  /** Баланс клиента по валютам (null — пусто). */
+  balance?: CurrencyBalance | null;
 };
 
 type CustomerFilter = "all" | "debtors" | "installment" | "paid";
@@ -77,10 +99,37 @@ type ListResponse = {
 type CustomerPayment = {
   id: number;
   amountUzs: number;
+  currency?: Currency;
+  amount?: number;
+  method?: PaymentChannel;
+  contractId?: number | null;
   paidAt: string;
   comment: string | null;
   type: string;
 };
+
+const KASSA: PayMethod[] = ["CASH", "TERMINAL", "P2P", "BANK"];
+
+function balanceText(b: CurrencyBalance | null | undefined): string {
+  if (!b) return "";
+  return [
+    b.USD ? formatMoney(b.USD, "USD") : "",
+    b.UZS ? formatMoney(b.UZS, "UZS") : "",
+  ]
+    .filter(Boolean)
+    .join(" + ");
+}
+
+/** Что произошло с балансом: пополнение, переплата, списание, возврат. */
+function balanceEntryLabel(e: CustomerBalanceEntry): string {
+  const n = e.contract ? ` по договору №${e.contract.number}` : "";
+  if (e.type === "BALANCE")
+    return e.balanceSourceId
+      ? `Переплата${n}`
+      : `Пополнение · ${PAY_METHOD_LABEL[e.method] ?? e.method}`;
+  if (e.amount < 0) return `Возврат${n}`;
+  return `Оплата${n}`;
+}
 
 type CustomerDetail = CustomerRow & {
   payments: CustomerPayment[];
@@ -172,6 +221,21 @@ export default function ProjectCustomersPage() {
   const [payComment, setPayComment] = useState("");
   const [payContractId, setPayContractId] = useState<number | null>(null);
   const [payContractNumber, setPayContractNumber] = useState<string | null>(null);
+  const [payMethod, setPayMethod] = useState<PayMethod>("CASH");
+
+  // ── Баланс клиента ──
+  const [bal, setBal] = useState<CustomerBalanceResponse | null>(null);
+  const [topUpOpen, setTopUpOpen] = useState(false);
+  const [topUpAmount, setTopUpAmount] = useState("");
+  const [topUpCurrency, setTopUpCurrency] = useState<Currency>("USD");
+  const [topUpRate, setTopUpRate] = useState("");
+  const [topUpMethod, setTopUpMethod] = useState<PayMethod>("CASH");
+  const [topUpDate, setTopUpDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
+  const [topUpComment, setTopUpComment] = useState("");
+  const [topUpError, setTopUpError] = useState<string | null>(null);
+  const [topUpSaving, setTopUpSaving] = useState(false);
 
   useEffect(() => {
     if (!editRow) return;
@@ -196,10 +260,14 @@ export default function ProjectCustomersPage() {
     async (customerId: number) => {
       setPayLoading(true);
       try {
-        const d = await apiFetch<CustomerDetail>(
-          `/projects/${projectId}/customers/${customerId}`,
-        );
+        const [d, b] = await Promise.all([
+          apiFetch<CustomerDetail>(
+            `/projects/${projectId}/customers/${customerId}`,
+          ),
+          customersApi.balance(projectId, customerId).catch(() => null),
+        ]);
         setPayDetail(d);
+        setBal(b);
       } catch {
         setError(t("loadError"));
       } finally {
@@ -214,6 +282,8 @@ export default function ProjectCustomersPage() {
       setPayDetail(null);
       setPayContractId(null);
       setPayContractNumber(null);
+      setBal(null);
+      setTopUpOpen(false);
       return;
     }
     void loadPayDetail(payOpenId);
@@ -403,6 +473,7 @@ export default function ProjectCustomersPage() {
           amountUzs,
           paidAt: paidAtIso,
           type: "INSTALLMENT",
+          method: payMethod,
           ...commentBody,
         });
       } else {
@@ -430,6 +501,64 @@ export default function ProjectCustomersPage() {
       setError(t("paymentError"));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openTopUp = async () => {
+    setTopUpOpen(true);
+    setTopUpError(null);
+    if (topUpRate) return;
+    try {
+      const st = await crmSettingsApi.get(projectId);
+      if (st.usdRate) {
+        setTopUpRate(formatAmountInput(String(st.usdRate), 2));
+        return;
+      }
+      const cbu = await crmSettingsApi.usdRate(projectId);
+      if (cbu.rate) setTopUpRate(formatAmountInput(String(cbu.rate), 2));
+    } catch {
+      /* курс вводится вручную */
+    }
+  };
+
+  const submitTopUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (payOpenId == null) return;
+    const amount = parseAmountInput(topUpAmount);
+    const rate = parseAmountInput(topUpRate);
+    if (amount <= 0) {
+      setTopUpError("Укажите сумму");
+      return;
+    }
+    if (topUpCurrency === "USD" && rate <= 0) {
+      setTopUpError("Укажите курс (сумов за 1 USD)");
+      return;
+    }
+    setTopUpSaving(true);
+    setTopUpError(null);
+    try {
+      const paidAt = new Date(topUpDate);
+      paidAt.setHours(12, 0, 0, 0);
+      const b = await customersApi.topUpBalance(projectId, payOpenId, {
+        amount,
+        currency: topUpCurrency,
+        exchangeRate: topUpCurrency === "USD" ? rate : undefined,
+        method: topUpMethod,
+        paidAt: paidAt.toISOString(),
+        comment: topUpComment.trim() || undefined,
+      });
+      setBal(b);
+      setTopUpAmount("");
+      setTopUpComment("");
+      setTopUpOpen(false);
+      await loadPayDetail(payOpenId);
+      await load();
+      setNotice("Баланс пополнен");
+      setTimeout(() => setNotice(null), 2500);
+    } catch (err) {
+      setTopUpError(err instanceof Error ? err.message : "Не удалось пополнить баланс");
+    } finally {
+      setTopUpSaving(false);
     }
   };
 
@@ -704,7 +833,16 @@ export default function ProjectCustomersPage() {
                         <p className="text-[10px] text-slate-400">
                           №{r.finance.contractNumber}
                         </p>
+                        {r.balance && (
+                          <p className="text-[10px] font-black text-amber-700">
+                            Баланс {balanceText(r.balance)}
+                          </p>
+                        )}
                       </div>
+                    ) : r.balance ? (
+                      <span className="inline-flex rounded-lg bg-amber-50 px-2 py-0.5 text-[11px] font-black text-amber-700">
+                        Баланс {balanceText(r.balance)}
+                      </span>
                     ) : (
                       <span className="text-xs text-slate-300">—</span>
                     )}
@@ -804,14 +942,170 @@ export default function ProjectCustomersPage() {
                 <p className="mb-6 text-xs font-medium text-slate-500">
                   {t("paymentsHint")}
                 </p>
+                <div className="mb-6 space-y-3 rounded-2xl border border-amber-100 bg-amber-50/60 p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[10px] font-black uppercase tracking-widest text-amber-800">
+                        Баланс клиента
+                      </p>
+                      <p className="text-lg font-black text-slate-900">
+                        {balanceText(bal?.balance) || "0"}
+                      </p>
+                    </div>
+                    {!topUpOpen && (
+                      <button
+                        type="button"
+                        onClick={() => void openTopUp()}
+                        className="rounded-xl border border-amber-200 bg-white px-3 py-2 text-[10px] font-black uppercase tracking-widest text-amber-900 hover:bg-amber-100"
+                      >
+                        Пополнить
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] font-medium text-amber-900/80">
+                    Аванс, переплата или возврат при расторжении. Зачесть в договор —
+                    в карточке договора, способ оплаты «С баланса».
+                  </p>
+                  {topUpOpen && (
+                    <form onSubmit={submitTopUp} className="space-y-2 rounded-xl bg-white p-3">
+                      {topUpError && (
+                        <p className="rounded-lg bg-red-50 px-2 py-1.5 text-xs font-bold text-red-700">
+                          {topUpError}
+                        </p>
+                      )}
+                      <div className="flex gap-2">
+                        <input
+                          className={inputClass}
+                          inputMode="decimal"
+                          placeholder="Сумма"
+                          aria-label="Сумма пополнения"
+                          value={topUpAmount}
+                          onChange={(e) =>
+                            setTopUpAmount(
+                              formatAmountInput(e.target.value, currencyDecimals(topUpCurrency)),
+                            )
+                          }
+                        />
+                        <select
+                          className={`${inputClass} w-24`}
+                          value={topUpCurrency}
+                          aria-label="Валюта"
+                          onChange={(e) => {
+                            const c = e.target.value as Currency;
+                            setTopUpCurrency(c);
+                            setTopUpAmount((v) => formatAmountInput(v, currencyDecimals(c)));
+                          }}
+                        >
+                          <option value="USD">$</option>
+                          <option value="UZS">сум</option>
+                        </select>
+                      </div>
+                      {topUpCurrency === "USD" && (
+                        <label className="flex items-center gap-2 text-[11px] font-bold text-slate-500">
+                          Курс
+                          <input
+                            className={`${inputClass} w-32`}
+                            inputMode="decimal"
+                            value={topUpRate}
+                            onChange={(e) => setTopUpRate(formatAmountInput(e.target.value, 2))}
+                          />
+                          сум за 1 $
+                        </label>
+                      )}
+                      <div className="flex gap-2">
+                        <select
+                          className={inputClass}
+                          value={topUpMethod}
+                          aria-label="Касса"
+                          onChange={(e) => setTopUpMethod(e.target.value as PayMethod)}
+                        >
+                          {KASSA.map((m) => (
+                            <option key={m} value={m}>
+                              {PAY_METHOD_LABEL[m]}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="date"
+                          className={inputClass}
+                          value={topUpDate}
+                          onChange={(e) => setTopUpDate(e.target.value)}
+                        />
+                      </div>
+                      <input
+                        className={inputClass}
+                        placeholder="Комментарий (необязательно)"
+                        value={topUpComment}
+                        onChange={(e) => setTopUpComment(e.target.value)}
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="submit"
+                          disabled={topUpSaving}
+                          className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-amber-600 py-2.5 text-xs font-black uppercase tracking-widest text-white disabled:opacity-50"
+                        >
+                          {topUpSaving && <Loader2 className="h-4 w-4 animate-spin" />}
+                          Зачислить на баланс
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTopUpOpen(false)}
+                          className="rounded-xl border border-slate-200 px-4 text-xs font-black text-slate-500"
+                        >
+                          Отмена
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                  {bal && bal.entries.length > 0 && (
+                    <ul className="max-h-40 space-y-1.5 overflow-y-auto">
+                      {bal.entries.map((e) => (
+                        <li
+                          key={e.id}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-1.5 text-xs"
+                        >
+                          <span className="min-w-0 truncate text-slate-600">
+                            {new Date(e.paidAt).toLocaleDateString("ru-RU")} ·{" "}
+                            {balanceEntryLabel(e)}
+                          </span>
+                          <span
+                            className={`shrink-0 font-black ${e.delta >= 0 ? "text-emerald-700" : "text-red-600"}`}
+                          >
+                            {e.delta >= 0 ? "+" : "−"}
+                            {formatMoney(Math.abs(e.delta), e.currency)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
                 <form onSubmit={submitPayment} className="mb-8 space-y-3 rounded-2xl border border-slate-100 bg-slate-50/80 p-4">
                   <p className="text-[10px] font-black uppercase tracking-widest text-slate-600">
                     {t("paymentAdd")}
                   </p>
                   {payContractNumber && (
                     <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[10px] font-bold text-emerald-800">
-                      Оплата будет учтена в договоре №{payContractNumber} и отразится в аналитике
+                      Оплата будет учтена в договоре №{payContractNumber} и отразится в аналитике.
+                      Сумма сверх остатка по договору уйдёт на баланс клиента.
                     </p>
+                  )}
+                  {payContractId && (
+                    <label className="block space-y-1">
+                      <span className="text-[10px] font-black uppercase text-slate-500">
+                        Касса
+                      </span>
+                      <select
+                        className={inputClass}
+                        value={payMethod}
+                        onChange={(e) => setPayMethod(e.target.value as PayMethod)}
+                      >
+                        {KASSA.map((m) => (
+                          <option key={m} value={m}>
+                            {PAY_METHOD_LABEL[m]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   )}
                   <label className="block space-y-1">
                     <span className="text-[10px] font-black uppercase text-slate-500">
@@ -871,11 +1165,28 @@ export default function ProjectCustomersPage() {
                           key={p.id}
                           className="flex justify-between gap-2 rounded-xl border border-slate-100 bg-white px-3 py-2 text-sm"
                         >
-                          <span className="font-black text-slate-900">
-                            {formatUzs(p.amountUzs)}
+                          <span
+                            className={`font-black ${p.amountUzs < 0 ? "text-red-600" : "text-slate-900"}`}
+                          >
+                            {p.currency === "USD" && p.amount != null
+                              ? formatMoney(p.amount, "USD")
+                              : formatUzs(p.amountUzs)}
+                            {p.type === "BALANCE" && (
+                              <span className="ml-1.5 text-[10px] font-black text-amber-700">
+                                на баланс
+                              </span>
+                            )}
+                            {p.method === "BALANCE" && (
+                              <span className="ml-1.5 text-[10px] font-black text-slate-500">
+                                {p.amountUzs < 0 ? "возврат на баланс" : "с баланса"}
+                              </span>
+                            )}
                           </span>
                           <span className="shrink-0 text-xs text-slate-500">
                             {new Date(p.paidAt).toLocaleDateString()}{" "}
+                            {p.method && p.method !== "BALANCE"
+                              ? `· ${PAY_METHOD_LABEL[p.method]} `
+                              : ""}
                             {p.comment ? `· ${p.comment}` : ""}
                           </span>
                         </li>

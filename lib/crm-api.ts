@@ -17,9 +17,36 @@ export type RenovationState =
   | "WITH_RENOVATION"
   | "DESIGNER_RENOVATION";
 export type ApartmentClass = "ECONOMY" | "COMFORT" | "BUSINESS" | "PREMIUM";
-export type CustomerPaymentType = "DEPOSIT" | "INSTALLMENT" | "FULL" | "OTHER";
+export type CustomerPaymentType =
+  | "DEPOSIT"
+  | "INSTALLMENT"
+  | "FULL"
+  | "OTHER"
+  /** Пополнение баланса клиента (аванс или переплата). */
+  | "BALANCE";
 export type Currency = "UZS" | "USD";
 export type CustomerType = "INDIVIDUAL" | "LEGAL";
+/** Кассы, куда приходят деньги. */
+export type PayMethod = "CASH" | "TERMINAL" | "P2P" | "BANK";
+/** Способ оплаты по договору: касса или списание с баланса клиента. */
+export type PaymentChannel = PayMethod | "BALANCE";
+/** Остаток на балансе клиента по валютам. */
+export type CurrencyBalance = Record<Currency, number>;
+
+export const PAY_METHOD_LABEL: Record<PaymentChannel, string> = {
+  CASH: "Наличные",
+  TERMINAL: "Терминал",
+  P2P: "Карта / P2P",
+  BANK: "Банк",
+  BALANCE: "С баланса",
+};
+export const PAY_METHOD_STYLE: Record<PaymentChannel, string> = {
+  CASH: "bg-emerald-600",
+  TERMINAL: "bg-violet-600",
+  P2P: "bg-blue-600",
+  BANK: "bg-orange-500",
+  BALANCE: "bg-slate-500",
+};
 
 export interface Apartment {
   id: number;
@@ -95,6 +122,8 @@ export interface PaymentScheduleItem {
   amountUzs: string;
   /** Сумма в валюте договора. */
   amount?: number;
+  /** Сколько уже покрыто платежами (FIFO), в валюте договора. */
+  paidAmount?: number;
   isPaid: boolean;
   paidAt: string | null;
   sortOrder: number;
@@ -103,9 +132,17 @@ export interface PaymentScheduleItem {
 export interface ContractPayment {
   id: number;
   amountUzs: string;
+  /** Сумма и валюта, в которых клиент платил. */
+  currency?: Currency;
+  amount?: number;
+  exchangeRate?: number | null;
+  /** Сколько зачтено в договор (в валюте договора). */
+  contractAmount?: number;
+  /** Часть платежа сверх остатка, ушедшая на баланс клиента. */
+  overpayments?: { id: number; amount: number; currency: Currency }[];
   paidAt: string;
   type: CustomerPaymentType;
-  method?: "CASH" | "P2P" | "BANK";
+  method?: PaymentChannel;
   comment: string | null;
   receiptUrl: string | null;
   createdAt: string;
@@ -154,6 +191,15 @@ export interface Contract {
   paidUzs: string;
   remainingUzs: string;
   debtUzs?: string;
+  /** Оплачено / остаток / просрочка в валюте договора. */
+  paidAmount?: number;
+  remainingAmount?: number;
+  overdueAmount?: number;
+  overdueUzs?: string;
+  overdueDays?: number;
+  overdueSince?: string | null;
+  /** Баланс клиента (только в карточке договора). */
+  customerBalance?: CurrencyBalance;
   apartment: ContractApartment;
   customer: Customer;
   manager: { id: number; name: string; phone: string | null } | null;
@@ -162,10 +208,25 @@ export interface Contract {
   paymentSchedule: PaymentScheduleItem[];
 }
 
-export type ContractListItem = Omit<Contract, "paymentSchedule" | "debtUzs"> & {
-  /** Просроченная задолженность по графику (сумма неоплаченных просроченных платежей) */
-  overdueUzs?: string;
-};
+export type ContractListItem = Omit<
+  Contract,
+  "paymentSchedule" | "debtUzs" | "customerBalance"
+>;
+
+export interface AddPaymentBody {
+  /** Сумма в валюте платежа. */
+  amount: number;
+  currency?: Currency;
+  /** Сумов за 1 USD; по умолчанию — курс компании или ЦБ. */
+  exchangeRate?: number;
+  paidAt: string;
+  type?: CustomerPaymentType;
+  method?: PaymentChannel;
+  /** Сумма сверх остатка: на баланс клиента (по умолчанию) или ошибка. */
+  overpayment?: "BALANCE" | "REJECT";
+  comment?: string;
+  receiptUrl?: string;
+}
 
 export interface ContractListResponse {
   items: ContractListItem[];
@@ -178,6 +239,8 @@ export interface ProjectStats {
   totalSalesUzs: string;
   totalCollectedUzs: string;
   totalDebtUzs: string;
+  /** Просрочено по графику (в сумах). */
+  totalOverdueUzs?: string;
   contractsCount: number;
   apartmentsByStatus: Partial<Record<ApartmentStatus, number>>;
   salesByManager: {
@@ -225,7 +288,7 @@ export const contractsApi = {
       method: "DELETE",
     }),
 
-  addPayment: (projectId: number, contractId: number, body: object) =>
+  addPayment: (projectId: number, contractId: number, body: AddPaymentBody | object) =>
     apiFetch<Contract>(
       `/projects/${projectId}/contracts/${contractId}/payments`,
       { method: "POST", body: JSON.stringify(body) },
@@ -235,7 +298,15 @@ export const contractsApi = {
     projectId: number,
     contractId: number,
     paymentId: number,
-    body: { amountUzs?: number; paidAt?: string; comment?: string | null },
+    /** amount — в валюте платежа; amountUzs — устаревшее поле (для платежей в сумах). */
+    body: {
+      amount?: number;
+      exchangeRate?: number;
+      amountUzs?: number;
+      paidAt?: string;
+      method?: PaymentChannel;
+      comment?: string | null;
+    },
   ) =>
     apiFetch<Contract>(
       `/projects/${projectId}/contracts/${contractId}/payments/${paymentId}`,
@@ -267,7 +338,15 @@ export const contractsApi = {
   cancelWithRefund: (
     projectId: number,
     contractId: number,
-    body: { refundUzs?: number; method?: "CASH" | "P2P" | "BANK"; reason?: string },
+    /** refund — в валюте currency; method BALANCE — вернуть на баланс клиента. */
+    body: {
+      refund?: number;
+      currency?: Currency;
+      exchangeRate?: number;
+      refundUzs?: number;
+      method?: PaymentChannel;
+      reason?: string;
+    },
   ) =>
     apiFetch<Contract>(
       `/projects/${projectId}/contracts/${contractId}/cancel`,
@@ -585,8 +664,6 @@ export const scenes3dApi = {
 
 // ── Finance (кассы, расходы, должники, аудит) ──────────────────────────────────
 
-export type PayMethod = "CASH" | "P2P" | "BANK";
-
 export interface KassaSummary {
   kassa: Record<PayMethod, { income: string; expense: string; balance: string }>;
   totalIncome: string;
@@ -607,8 +684,12 @@ export interface ExpenseRow {
 export interface IncomeRow {
   id: number;
   amountUzs: number;
+  currency?: Currency;
+  amount?: number;
+  exchangeRate?: number | null;
   paidAt: string;
-  method: PayMethod;
+  /** BALANCE — оплата с баланса клиента (в кассу не поступала). */
+  method: PaymentChannel;
   type: string;
   comment: string | null;
   customer: { id: number; name: string } | null;
@@ -628,6 +709,10 @@ export interface DebtorsResponse {
     overdueDays: number;
     paidUzs: string;
     totalUzs: string;
+    /** Валюта договора и суммы в ней. */
+    currency?: Currency;
+    overdueAmount?: number;
+    remainingAmount?: number;
   }[];
 }
 
@@ -781,4 +866,46 @@ export const customersApi = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
+
+  balance: (projectId: number, id: number) =>
+    apiFetch<CustomerBalanceResponse>(
+      `/projects/${projectId}/customers/${id}/balance`,
+    ),
+
+  topUpBalance: (projectId: number, id: number, body: BalanceTopUpBody) =>
+    apiFetch<CustomerBalanceResponse>(
+      `/projects/${projectId}/customers/${id}/balance`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
 };
+
+export interface CustomerBalanceEntry {
+  id: number;
+  type: CustomerPaymentType;
+  method: PaymentChannel;
+  currency: Currency;
+  amount: number;
+  amountUzs: number;
+  exchangeRate: number | null;
+  paidAt: string;
+  comment: string | null;
+  /** Платёж по договору, переплата которого ушла на баланс. */
+  balanceSourceId: number | null;
+  contract: { id: number; number: string } | null;
+  /** Изменение баланса: + пополнение, − списание. */
+  delta: number;
+}
+
+export interface CustomerBalanceResponse {
+  balance: CurrencyBalance;
+  entries: CustomerBalanceEntry[];
+}
+
+export interface BalanceTopUpBody {
+  amount: number;
+  currency: Currency;
+  exchangeRate?: number;
+  method: PayMethod;
+  paidAt: string;
+  comment?: string;
+}

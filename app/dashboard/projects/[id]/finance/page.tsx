@@ -27,23 +27,35 @@ import {
 } from "@/lib/crm-api";
 import { apiFetch } from "@/lib/api";
 import { hasUltimateWorkspaceAccess } from "@/lib/subscription-access";
-import { formatMoneyInput, parseMoneyInput } from "@/lib/currency";
+import { formatMoney, formatMoneyInput, parseMoneyInput } from "@/lib/currency";
 
 const METHOD_LABEL: Record<PayMethod, string> = {
   CASH: "Наличные",
+  TERMINAL: "Терминал",
   P2P: "Карта / P2P",
   BANK: "Банк",
 };
 const METHOD_STYLE: Record<PayMethod, string> = {
   CASH: "bg-emerald-600",
+  TERMINAL: "bg-violet-600",
   P2P: "bg-blue-600",
   BANK: "bg-orange-600",
 };
 const KASSA_COLOR: Record<PayMethod, string> = {
   CASH: "text-emerald-700",
+  TERMINAL: "text-violet-700",
   P2P: "text-blue-700",
   BANK: "text-orange-700",
 };
+/** Подпись строки прихода: касса, «с баланса» или «на баланс». */
+function incomeLabel(p: IncomeRow): { text: string; style: string } {
+  if (p.method === "BALANCE")
+    return { text: "С баланса клиента", style: "bg-slate-500" };
+  const kassa = METHOD_LABEL[p.method] ?? p.method;
+  if (p.type === "BALANCE")
+    return { text: `На баланс · ${kassa}`, style: METHOD_STYLE[p.method] ?? "bg-slate-400" };
+  return { text: kassa, style: METHOD_STYLE[p.method] ?? "bg-slate-400" };
+}
 const EXPENSE_CATS = ["Стройматериалы", "Работы", "Техника", "ФОТ", "Хозяйственные", "Прочее"];
 
 function fmt(v: string | number | null | undefined) {
@@ -390,19 +402,28 @@ export default function FinancePage() {
                       )}
                     </td>
                     <td
-                      className={`px-4 py-3 text-right font-black ${Number(p.amountUzs) < 0 ? "text-red-600" : "text-emerald-600"}`}
+                      className={`px-4 py-3 text-right font-black ${p.method === "BALANCE" ? "text-slate-400" : Number(p.amountUzs) < 0 ? "text-red-600" : "text-emerald-600"}`}
                     >
                       {Number(p.amountUzs) < 0 ? "−" : "+"}
-                      {fmt(Math.abs(Number(p.amountUzs)))}
+                      {p.currency === "USD" && p.amount != null
+                        ? formatMoney(Math.abs(p.amount), "USD")
+                        : fmt(Math.abs(Number(p.amountUzs)))}
+                      {p.currency === "USD" && (
+                        <p className="text-[10px] font-bold text-slate-400">
+                          ≈ {fmt(Math.abs(Number(p.amountUzs)))} сум
+                        </p>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       {Number(p.amountUzs) < 0 ? (
                         <span className="rounded-lg bg-red-500 px-2 py-1 text-[10px] font-black text-white">
-                          Возврат · {METHOD_LABEL[p.method] ?? p.method}
+                          {p.method === "BALANCE"
+                            ? "Возврат на баланс"
+                            : `Возврат · ${METHOD_LABEL[p.method] ?? p.method}`}
                         </span>
                       ) : (
-                        <span className={`rounded-lg px-2 py-1 text-[10px] font-black text-white ${METHOD_STYLE[p.method] ?? "bg-slate-400"}`}>
-                          {METHOD_LABEL[p.method] ?? p.method}
+                        <span className={`rounded-lg px-2 py-1 text-[10px] font-black text-white ${incomeLabel(p).style}`}>
+                          {incomeLabel(p).text}
                         </span>
                       )}
                     </td>
@@ -566,7 +587,16 @@ export default function FinancePage() {
                           </Link>
                           <p className="text-xs text-slate-400">кв. {d.apartment}</p>
                         </td>
-                        <td className="px-4 py-3 text-right font-black text-red-600">{fmt(d.debtUzs)}</td>
+                        <td className="px-4 py-3 text-right font-black text-red-600">
+                          {d.currency === "USD" && d.overdueAmount != null ? (
+                            <>
+                              {formatMoney(d.overdueAmount, "USD")}
+                              <p className="text-[10px] font-bold text-slate-400">≈ {fmt(d.debtUzs)} сум</p>
+                            </>
+                          ) : (
+                            fmt(d.debtUzs)
+                          )}
+                        </td>
                         <td className="px-4 py-3">
                           <span className={`rounded-full px-2.5 py-1 text-[10px] font-black ${d.overdueDays > 30 ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
                             {d.overdueDays} дн.

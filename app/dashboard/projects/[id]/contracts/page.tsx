@@ -99,8 +99,12 @@ export default function ContractsPage() {
       "Курс":       c.exchangeRate ?? "",
       "Сумма, сум": fmt(c.totalPriceUzs),
       "Скидка, %":  c.discountPercent,
-      "Оплачено":   fmt(c.paidUzs),
-      "Остаток":    fmt(c.remainingUzs),
+      "Оплачено в валюте": c.paidAmount ?? Number(c.paidUzs),
+      "Остаток в валюте":  c.remainingAmount ?? Number(c.remainingUzs),
+      "Просрочено в валюте": c.overdueAmount ?? Number(c.overdueUzs ?? 0),
+      "Дней просрочки": c.overdueDays ?? 0,
+      "Оплачено, сум":   fmt(c.paidUzs),
+      "Остаток, сум":    fmt(c.remainingUzs),
       "Статус":     STATUS_LABEL[c.status],
       "Менеджер":   c.manager?.name ?? "—",
       "Дата":       new Date(c.contractDate).toLocaleDateString("ru-RU"),
@@ -249,7 +253,11 @@ export default function ContractsPage() {
                       <p className="text-xs text-slate-400">{c.customer.phone}</p>
                       {overdue > 0 && (
                         <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-black ${bigDebt ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
-                          Просрочка {fmt(c.overdueUzs ?? 0)} сум
+                          Просрочка{" "}
+                          {c.currency === "USD" && c.overdueAmount != null
+                            ? formatMoney(c.overdueAmount, "USD")
+                            : `${fmt(c.overdueUzs ?? 0)} сум`}
+                          {c.overdueDays ? ` · ${c.overdueDays} дн.` : ""}
                         </span>
                       )}
                     </td>
@@ -274,7 +282,14 @@ export default function ContractsPage() {
                       {c.discountPercent > 0 ? `${c.discountPercent}%` : "—"}
                     </td>
                     <td className="px-5 py-4 font-bold text-emerald-600 whitespace-nowrap">
-                      {fmt(c.paidUzs)} сум
+                      {c.currency === "USD" && c.paidAmount != null ? (
+                        <>
+                          {formatMoney(c.paidAmount, "USD")}
+                          <p className="text-[11px] font-medium text-slate-400">≈ {fmt(c.paidUzs)} сум</p>
+                        </>
+                      ) : (
+                        <>{fmt(c.paidUzs)} сум</>
+                      )}
                     </td>
                     <td className="px-5 py-4">
                       <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${STATUS_STYLE[c.status]}`}>
