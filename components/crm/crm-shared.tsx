@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { crmApi, type CrmProject, type CrmQuery, type Currency } from "@/lib/crm-api";
@@ -260,3 +260,17 @@ export function NoCrmProjects({ what }: { what: string }) {
 /** Ссылка на карточку договора внутри проекта. */
 export const contractHref = (projectId: number, contractId: number) =>
   `/dashboard/projects/${projectId}/contracts/${contractId}`;
+
+// ── Текущее время для «осталось N дней» ──────────────────────────────────────
+
+const NOW_STEP_MS = 30_000;
+const subscribeNow = (cb: () => void) => {
+  const t = setInterval(cb, NOW_STEP_MS);
+  return () => clearInterval(t);
+};
+const nowSnapshot = () => Math.floor(Date.now() / NOW_STEP_MS) * NOW_STEP_MS;
+
+/** Текущее время с шагом 30 секунд; компонент перерисуется, когда оно сменится. */
+export function useNow(): number {
+  return useSyncExternalStore(subscribeNow, nowSnapshot, nowSnapshot);
+}

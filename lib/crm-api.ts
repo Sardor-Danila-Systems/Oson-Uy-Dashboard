@@ -92,6 +92,8 @@ export interface Customer {
   bankMfo?: string | null;
   bankAccount?: string | null;
   accessCode: string;
+  /** Квартира, к которой привязан покупатель (если есть). */
+  apartmentId?: number | null;
 }
 
 /** Поля карточки клиента, которые принимает API (create/update). */
@@ -861,6 +863,9 @@ export const customersApi = {
       body: JSON.stringify(body),
     }),
 
+  get: (projectId: number, id: number) =>
+    apiFetch<Customer>(`/projects/${projectId}/customers/${id}`),
+
   update: (projectId: number, id: number, body: object) =>
     apiFetch<Customer>(`/projects/${projectId}/customers/${id}`, {
       method: "PATCH",
@@ -1063,3 +1068,81 @@ export const crmApi = {
   debtors: (q: CrmQuery) =>
     apiFetch<CrmDebtorsResponse>(`/crm/debtors${qs(q)}`),
 };
+
+// ── Bookings (бронь со сроком) ───────────────────────────────────────────────
+
+export type BookingStatus = "ACTIVE" | "RELEASED" | "EXPIRED" | "CONVERTED";
+
+export const BOOKING_STATUS_LABEL: Record<BookingStatus, string> = {
+  ACTIVE: "Действует",
+  RELEASED: "Снята",
+  EXPIRED: "Истекла",
+  CONVERTED: "Оформлен договор",
+};
+
+export const BOOKING_STATUS_STYLE: Record<BookingStatus, string> = {
+  ACTIVE: "bg-amber-50 text-amber-700 border-amber-200",
+  RELEASED: "bg-slate-100 text-slate-600 border-slate-200",
+  EXPIRED: "bg-red-50 text-red-600 border-red-200",
+  CONVERTED: "bg-emerald-50 text-emerald-700 border-emerald-200",
+};
+
+export interface Booking {
+  id: number;
+  status: BookingStatus;
+  days: number;
+  expiresAt: string;
+  comment: string | null;
+  releasedAt: string | null;
+  releaseReason: string | null;
+  createdAt: string;
+  apartment?: {
+    id: number;
+    number: string;
+    sectionKey: string | null;
+    floor: number;
+    status: string;
+  };
+  customer: { id: number; name: string; phone: string };
+  manager: { id: number; name: string } | null;
+  contract: { id: number; number: string } | null;
+}
+
+export const bookingsApi = {
+  list: (projectId: number, status: "ACTIVE" | "HISTORY" | "ALL" = "ACTIVE") =>
+    apiFetch<{ items: Booking[] }>(
+      `/projects/${projectId}/bookings?status=${status}`,
+    ),
+
+  create: (
+    projectId: number,
+    body: { apartmentId: number; customerId: number; days?: number; comment?: string },
+  ) =>
+    apiFetch<Booking>(`/projects/${projectId}/bookings`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  extend: (projectId: number, id: number, days: number) =>
+    apiFetch<Booking>(`/projects/${projectId}/bookings/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ days }),
+    }),
+
+  release: (projectId: number, id: number, reason?: string) =>
+    apiFetch<Booking>(`/projects/${projectId}/bookings/${id}/release`, {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+};
+
+/** Сколько осталось до конца брони: «2 дн. 5 ч», «5 ч», «40 мин». */
+export function bookingTimeLeft(expiresAt: string, now = Date.now()): string {
+  const ms = new Date(expiresAt).getTime() - now;
+  if (ms <= 0) return "истекает";
+  const h = Math.floor(ms / 3_600_000);
+  const d = Math.floor(h / 24);
+  if (d > 0) return h % 24 ? `${d} дн. ${h % 24} ч` : `${d} дн.`;
+  if (h > 0) return `${h} ч`;
+  return `${Math.max(1, Math.floor(ms / 60_000))} мин`;
+}
