@@ -19,6 +19,9 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  FileText,
+  Wallet,
+  AlertTriangle,
 } from "lucide-react";
 import { Onboarding } from "@/components/dashboard/Onboarding";
 import { AnimatePresence } from "framer-motion";
@@ -51,6 +54,8 @@ export default function DashboardLayout({
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [accountRole, setAccountRole] = useState<"OWNER" | "MANAGER" | "SALES">("OWNER");
+  /** Права в проектах с CRM (тариф Ultra): какие сквозные разделы показать. */
+  const [crmAccess, setCrmAccess] = useState({ contracts: false, payments: false, finance: false });
 
   const toggleLocale = () => {
     const nextLocale = locale === "ru" ? "uz" : "ru";
@@ -124,6 +129,17 @@ export default function DashboardLayout({
           "/developers",
         );
         if (dev.accountRole) setAccountRole(dev.accountRole);
+        // Сквозные разделы CRM — только если есть проекты на Ultra (старый API отдаст 404)
+        try {
+          const crm = await apiFetch<{ permissions: Record<string, boolean> }[]>("/crm/projects");
+          setCrmAccess({
+            contracts: crm.length > 0,
+            payments: crm.some((p) => p.permissions.payments),
+            finance: crm.some((p) => p.permissions.finance),
+          });
+        } catch {
+          /* раздел недоступен */
+        }
       } catch (err) {
         if (err instanceof ApiAuthError) {
           logout();
@@ -139,13 +155,18 @@ export default function DashboardLayout({
     { name: t("nav.dashboard"), href: "/dashboard", icon: LayoutDashboard, min: "SALES" },
     { name: t("nav.leads"), href: "/dashboard/leads", icon: Users, min: "SALES" },
     { name: t("nav.projects"), href: "/dashboard/projects", icon: Building2, min: "SALES" },
+    { name: t("nav.crmContracts"), href: "/dashboard/crm/contracts", icon: FileText, min: "SALES", crm: "contracts" },
+    { name: t("nav.crmPayments"), href: "/dashboard/crm/payments", icon: Wallet, min: "SALES", crm: "payments" },
+    { name: t("nav.crmDebtors"), href: "/dashboard/crm/debtors", icon: AlertTriangle, min: "SALES", crm: "finance" },
     { name: t("nav.progress"), href: "/dashboard/progress", icon: CheckCircle2, min: "MANAGER" },
     { name: t("nav.floors"), href: "/dashboard/floors", icon: Layers, min: "MANAGER" },
     { name: t("nav.subscriptions"), href: "/dashboard/subscriptions", icon: CreditCard, min: "OWNER" },
     { name: t("nav.profile"), href: "/dashboard/profile", icon: UserCircle, min: "OWNER" },
   ] as const;
   const RANK: Record<string, number> = { SALES: 0, MANAGER: 1, OWNER: 2 };
-  const navItems = ALL_NAV.filter((i) => RANK[accountRole] >= RANK[i.min]);
+  const navItems = ALL_NAV.filter(
+    (i) => RANK[accountRole] >= RANK[i.min] && (!("crm" in i) || crmAccess[i.crm]),
+  );
   const roleLabel =
     accountRole === "SALES"
       ? "Отдел продаж"

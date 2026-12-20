@@ -18,6 +18,7 @@ import {
   ExternalLink,
   Pencil,
   Image as ImageIcon,
+  CalendarClock,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { API_URL, apiFetch, getToken } from "@/lib/api";
@@ -31,6 +32,10 @@ import { compressImage } from "@/lib/image";
 import { formatPhoneNumber } from "@/lib/format";
 import { hasUltimateWorkspaceAccess } from "@/lib/subscription-access";
 import ContractCreateModal from "@/components/crm/ContractCreateModal";
+import BookingModal from "@/components/crm/BookingModal";
+import BookingCard from "@/components/crm/BookingCard";
+import { Booking, bookingsApi, bookingTimeLeft } from "@/lib/crm-api";
+import { useNow } from "@/components/crm/crm-shared";
 
 type AptStatus = "AVAILABLE" | "RESERVED" | "SOLD" | "INSTALLMENT" | "MORTGAGE" | "UNAVAILABLE";
 
@@ -78,6 +83,7 @@ type ApartmentDetail = Apartment & {
     totalPriceUzs: number;
     customer: { id: number; name: string; phone: string } | null;
   }>;
+  bookings?: Booking[];
 };
 
 type BulkSectionForm = {
@@ -224,6 +230,12 @@ export default function ChessboardPage() {
   const [editModelUrl, setEditModelUrl] = useState("");
   const [unitSaving, setUnitSaving] = useState(false);
   const [contractModalOpen, setContractModalOpen] = useState(false);
+  /** Договор оформляется по брони — на клиента брони. */
+  const [contractCustomerId, setContractCustomerId] = useState<number | undefined>();
+  const [bookingModalOpen, setBookingModalOpen] = useState(false);
+  /** Действующие брони по квартирам (для подсказок в шахматке). */
+  const [bookingByApt, setBookingByApt] = useState<Map<number, Booking>>(new Map());
+  const now = useNow();
 
   // ── Batch edit (по блокам/этажам) ─────────────────────────────────────────
   const [batchOpen, setBatchOpen] = useState(false);
@@ -256,10 +268,21 @@ export default function ChessboardPage() {
         setList([]);
         return;
       }
-      const res = await apiFetch<{ items: Apartment[] }>(
-        `/projects/${projectId}/apartments?limit=500`,
-      );
+      const [res, bookings] = await Promise.all([
+        apiFetch<{ items: Apartment[] }>(
+          `/projects/${projectId}/apartments?limit=500`,
+        ),
+        // Старый API без броней отвечает 404 — просто без подсказок
+        bookingsApi.list(projectId).catch(() => ({ items: [] as Booking[] })),
+      ]);
       setList(res.items ?? []);
+      setBookingByApt(
+        new Map(
+          bookings.items
+            .filter((b) => b.apartment)
+            .map((b) => [b.apartment!.id, b] as const),
+        ),
+      );
     } catch {
       setError(t("loadError"));
     } finally {
@@ -414,6 +437,20 @@ export default function ChessboardPage() {
       setSelected(null);
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  /** Перечитать шахматку и открытую карточку (после брони, продления, снятия). */
+  const refreshSelected = async () => {
+    await load();
+    if (!selected) return;
+    try {
+      const d = await apiFetch<ApartmentDetail>(
+        `/projects/${projectId}/apartments/${selected.id}`,
+      );
+      setSelected(d);
+    } catch {
+      setSelected(null);
     }
   };
 
@@ -1099,20 +1136,31 @@ export default function ChessboardPage() {
                                 a.priceUzs != null && a.priceUzs > 0
                                   ? formatMoneyInput(String(a.priceUzs)) + " сум"
                                   : tc("negotiablePrice");
+                              const bk = bookingByApt.get(a.id);
+                              const tip = t("unitTooltip", {
+                                n: a.number,
+                                rooms: a.rooms,
+                                area: a.areaSqm,
+                                price: tipPrice,
+                              });
                               return (
                                 <button
                                   key={a.id}
                                   type="button"
                                   onClick={() => void openDetail(a)}
-                                  title={t("unitTooltip", {
-                                    n: a.number,
-                                    rooms: a.rooms,
-                                    area: a.areaSqm,
-                                    price: tipPrice,
-                                  })}
-                                  className={`flex h-8 w-14 shrink-0 items-center justify-center rounded-md text-center text-[9px] font-black leading-[1.05] shadow-sm transition hover:z-10 hover:scale-110 hover:shadow-md hover:ring-2 hover:ring-offset-1 hover:ring-[#1E3A8A]/50 ${statusStyle[a.status]}`}
+                                  title={
+                                    bk
+                                      ? `${tip}\nБронь: ${bk.customer.name}, осталось ${bookingTimeLeft(bk.expiresAt, now)}`
+                                      : tip
+                                  }
+                                  className={`relative flex h-8 w-14 shrink-0 items-center justify-center rounded-md text-center text-[9px] font-black leading-[1.05] shadow-sm transition hover:z-10 hover:scale-110 hover:shadow-md hover:ring-2 hover:ring-offset-1 hover:ring-[#1E3A8A]/50 ${statusStyle[a.status]}`}
                                 >
                                   {a.number}
+                                  {bk && (
+                                    <CalendarClock
+                                      className={`absolute -right-1 -top-1 h-3.5 w-3.5 rounded-full bg-white p-[1px] ${new Date(bk.expiresAt).getTime() - now < 86_400_000 ? "text-red-600" : "text-amber-600"}`}
+                                    />
+                                  )}
                                 </button>
                               );
                             })}
@@ -1438,17 +1486,59 @@ export default function ChessboardPage() {
                           </span>
                         </div>
 
-                        {(selected.status === "AVAILABLE" ||
-                          selected.status === "RESERVED") && (
-                          <button
-                            type="button"
-                            onClick={() => setContractModalOpen(true)}
-                            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#F97316] py-3.5 text-sm font-black uppercase tracking-widest text-white shadow-lg shadow-orange-900/20 hover:bg-orange-600 transition active:scale-[0.98]"
-                          >
-                            <CreditCard className="h-4 w-4" />
-                            Оформить договор
-                          </button>
-                        )}
+                        {(() => {
+                          const activeBooking = (selected.bookings ?? []).find(
+                            (b) => b.status === "ACTIVE",
+                          );
+                          if (activeBooking) {
+                            return (
+                              <BookingCard
+                                projectId={projectId}
+                                booking={activeBooking}
+                                onChanged={() => void refreshSelected()}
+                                onConvert={() => {
+                                  setContractCustomerId(activeBooking.customer.id);
+                                  setContractModalOpen(true);
+                                }}
+                              />
+                            );
+                          }
+                          const hasContract = (selected.contracts ?? []).some(
+                            (ct) => ct.status !== "CANCELED",
+                          );
+                          if (
+                            hasContract ||
+                            (selected.status !== "AVAILABLE" &&
+                              selected.status !== "RESERVED")
+                          ) {
+                            return null;
+                          }
+                          return (
+                            <div className="flex gap-2">
+                              {selected.bookings !== undefined && (
+                                <button
+                                  type="button"
+                                  onClick={() => setBookingModalOpen(true)}
+                                  className="flex flex-1 items-center justify-center gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 py-3 text-sm font-black uppercase tracking-widest text-amber-700 transition hover:bg-amber-100 active:scale-[0.98]"
+                                >
+                                  <CalendarClock className="h-4 w-4" />
+                                  Забронировать
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setContractCustomerId(undefined);
+                                  setContractModalOpen(true);
+                                }}
+                                className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#F97316] py-3.5 text-sm font-black uppercase tracking-widest text-white shadow-lg shadow-orange-900/20 hover:bg-orange-600 transition active:scale-[0.98]"
+                              >
+                                <CreditCard className="h-4 w-4" />
+                                Оформить договор
+                              </button>
+                            </div>
+                          );
+                        })()}
 
                         {/* Existing contract(s) on this apartment → jump to contract */}
                         {(selected.contracts ?? [])
@@ -2100,11 +2190,29 @@ export default function ChessboardPage() {
             areaSqm: selected.areaSqm,
             priceUzs: selected.priceUzs,
           }}
+          bookedCustomerId={contractCustomerId}
           onClose={() => setContractModalOpen(false)}
           onCreated={() => {
             setContractModalOpen(false);
             setSelected(null);
             void load();
+          }}
+        />
+      )}
+
+      {bookingModalOpen && selected && (
+        <BookingModal
+          projectId={projectId}
+          apartment={{
+            id: selected.id,
+            number: selected.number,
+            floor: selected.floor,
+            sectionKey: selected.sectionKey,
+          }}
+          onClose={() => setBookingModalOpen(false)}
+          onCreated={() => {
+            setBookingModalOpen(false);
+            void refreshSelected();
           }}
         />
       )}

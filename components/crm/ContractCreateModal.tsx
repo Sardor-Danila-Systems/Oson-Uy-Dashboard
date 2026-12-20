@@ -26,6 +26,7 @@ import {
 } from "@/lib/crm-api";
 import CustomerProfileFields, {
   CustomerTypeToggle,
+  draftFromCustomer,
   emptyProfileDraft,
   profilePayload,
   validateProfileDraft,
@@ -54,6 +55,8 @@ export interface ContractApartmentInput {
 interface Props {
   projectId: number;
   apartment: ContractApartmentInput;
+  /** Квартира забронирована за этим клиентом: договор оформляется на него. */
+  bookedCustomerId?: number;
   onClose: () => void;
   onCreated?: (contract: Contract) => void;
 }
@@ -86,6 +89,7 @@ const optionalNumber = (v: string): number | undefined => {
 export default function ContractCreateModal({
   projectId,
   apartment,
+  bookedCustomerId,
   onClose,
   onCreated,
 }: Props) {
@@ -127,7 +131,10 @@ export default function ContractCreateModal({
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<Contract | null>(null);
   /** Покупатель уже создан, а договор нет (например, занят номер) — повтор не плодит дублей. */
-  const [customerId, setCustomerId] = useState<number | null>(null);
+  const [customerId, setCustomerId] = useState<number | null>(bookedCustomerId ?? null);
+  /** Клиент из брони ещё не привязан к квартире — привяжем при оформлении. */
+  const [linkApartment, setLinkApartment] = useState(false);
+  const [customerLoading, setCustomerLoading] = useState(bookedCustomerId != null);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
@@ -170,6 +177,34 @@ export default function ContractCreateModal({
       alive = false;
     };
   }, [projectId, apartment.priceUzs]);
+
+  // Договор по брони: подставляем клиента, его данные можно дополнить (паспорт и т. д.)
+  useEffect(() => {
+    if (bookedCustomerId == null) return;
+    let alive = true;
+    customersApi
+      .get(projectId, bookedCustomerId)
+      .then((c) => {
+        if (!alive) return;
+        setName(c.name);
+        setPhone(formatPhoneInput(c.phone));
+        const draft = draftFromCustomer(c);
+        setProfile({
+          ...draft,
+          extraPhones: draft.extraPhones.length ? draft.extraPhones : [""],
+        });
+        setLinkApartment(c.apartmentId == null);
+      })
+      .catch(() => {
+        /* оставим поля пустыми — менеджер заполнит вручную */
+      })
+      .finally(() => {
+        if (alive) setCustomerLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [projectId, bookedCustomerId]);
 
   const rateNum = parseAmountInput(rate);
   const base = parseAmountInput(basePrice);
@@ -293,7 +328,13 @@ export default function ContractCreateModal({
         buyerId = customer.id;
         setCustomerId(customer.id);
       } else {
-        await customersApi.update(projectId, buyerId, customerBody("update"));
+        await customersApi.update(projectId, buyerId, {
+          ...customerBody("update"),
+          ...(linkApartment
+            ? { apartmentId: apartment.id, totalPriceUzs: toUzs(total) }
+            : {}),
+        });
+        setLinkApartment(false);
       }
 
       // 2. Договор в выбранной валюте
@@ -471,11 +512,16 @@ export default function ContractCreateModal({
           <div className="flex items-center justify-between">
             <p className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-widest text-[#1E3A8A]">
               {isLegal ? <Building2 className="h-3.5 w-3.5" /> : <User className="h-3.5 w-3.5" />} Покупатель
+              {bookedCustomerId != null && (
+                <span className="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-[9px] text-amber-700">
+                  {customerLoading ? "загрузка…" : "из брони"}
+                </span>
+              )}
             </p>
             <CustomerTypeToggle
               value={profile.type}
               onChange={(type) => setProfile((p) => ({ ...p, type }))}
-              disabled={customerId != null}
+              disabled={customerId != null && bookedCustomerId == null}
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -711,7 +757,7 @@ export default function ContractCreateModal({
         <button
           type="button"
           onClick={handleSubmit}
-          disabled={loading}
+          disabled={loading || customerLoading}
           className="flex-[2] flex items-center justify-center gap-2 rounded-2xl bg-[#F97316] py-3 text-sm font-black text-white shadow-lg shadow-orange-900/20 hover:bg-orange-600 disabled:opacity-50 transition"
         >
           {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
