@@ -57,3 +57,21 @@ export async function apiFetch<T>(
   }
   return (await response.json()) as T;
 }
+
+/**
+ * Загрузить все страницы списка вида { items, total }: API отдаёт не больше
+ * limit записей за раз, а в шахматке и клиентах нужен весь проект.
+ */
+export async function apiFetchAll<T>(path: string, pageSize: number): Promise<T[]> {
+  const sep = path.includes("?") ? "&" : "?";
+  const items: T[] = [];
+  for (let page = 1; page <= 100; page++) {
+    const res = await apiFetch<{ items?: T[]; total?: number }>(
+      `${path}${sep}limit=${pageSize}&page=${page}`,
+    );
+    const chunk = res.items ?? [];
+    items.push(...chunk);
+    if (chunk.length < pageSize || (res.total != null && items.length >= res.total)) break;
+  }
+  return items;
+}

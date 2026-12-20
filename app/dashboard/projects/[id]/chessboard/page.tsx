@@ -21,7 +21,7 @@ import {
   CalendarClock,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { API_URL, apiFetch, getToken } from "@/lib/api";
+import { API_URL, apiFetch, apiFetchAll, getToken } from "@/lib/api";
 import {
   formatMoneyInput,
   formatUzs,
@@ -269,13 +269,11 @@ export default function ChessboardPage() {
         return;
       }
       const [res, bookings] = await Promise.all([
-        apiFetch<{ items: Apartment[] }>(
-          `/projects/${projectId}/apartments?limit=500`,
-        ),
+        apiFetchAll<Apartment>(`/projects/${projectId}/apartments`, 500),
         // Старый API без броней отвечает 404 — просто без подсказок
         bookingsApi.list(projectId).catch(() => ({ items: [] as Booking[] })),
       ]);
-      setList(res.items ?? []);
+      setList(res);
       setBookingByApt(
         new Map(
           bookings.items

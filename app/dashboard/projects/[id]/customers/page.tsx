@@ -16,7 +16,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, apiFetchAll } from "@/lib/api";
 import {
   currencyDecimals,
   formatAmountInput,
@@ -90,11 +90,6 @@ type CustomerRow = Partial<
 };
 
 type CustomerFilter = "all" | "debtors" | "installment" | "paid";
-
-type ListResponse = {
-  items: CustomerRow[];
-  total: number;
-};
 
 type CustomerPayment = {
   id: number;
@@ -326,13 +321,11 @@ export default function ProjectCustomersPage() {
         return;
       }
       const [listRes, aptRes] = await Promise.all([
-        apiFetch<ListResponse>(`/projects/${projectId}/customers?limit=200`),
-        apiFetch<{ items: ApartmentOpt[] }>(
-          `/projects/${projectId}/apartments?limit=500`,
-        ),
+        apiFetchAll<CustomerRow>(`/projects/${projectId}/customers`, 200),
+        apiFetchAll<ApartmentOpt>(`/projects/${projectId}/apartments`, 500),
       ]);
-      setRows(listRes.items ?? []);
-      setApartments(aptRes.items ?? []);
+      setRows(listRes);
+      setApartments(aptRes);
     } catch {
       setError(t("loadError"));
     } finally {
