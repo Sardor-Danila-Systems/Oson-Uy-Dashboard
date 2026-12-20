@@ -41,7 +41,19 @@ export async function apiFetch<T>(
     throw new ApiAuthError();
   }
   if (!response.ok) {
-    throw new Error(`Request failed (${response.status})`);
+    // Показываем текст ошибки API (например, «Номер договора уже занят»), если он есть
+    let message = `Request failed (${response.status})`;
+    if (response.status < 500) {
+      try {
+        const body = (await response.json()) as { message?: string | string[] };
+        if (typeof body.message === "string" && body.message) message = body.message;
+        else if (Array.isArray(body.message) && body.message.length)
+          message = body.message.join("; ");
+      } catch {
+        /* тело не JSON — оставляем код ответа */
+      }
+    }
+    throw new Error(message);
   }
   return (await response.json()) as T;
 }

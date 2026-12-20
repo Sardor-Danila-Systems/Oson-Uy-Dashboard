@@ -18,11 +18,22 @@ import {
 } from "lucide-react";
 import {
   contractsApi,
+  crmSettingsApi,
   downloadContractDocument,
   Contract,
+  CrmSettings,
+  Currency,
   PaymentMethod,
 } from "@/lib/crm-api";
-import { formatMoneyInput, parseMoneyInput } from "@/lib/currency";
+import {
+  currencyDecimals,
+  formatAmountInput,
+  formatMoney,
+  formatMoneyInput,
+  parseAmountInput,
+  parseMoneyInput,
+} from "@/lib/currency";
+import { formatPhoneNumber } from "@/lib/format";
 
 const STATUS_LABEL: Record<string, string> = {
   ACTIVE: "Активный",
@@ -47,6 +58,18 @@ function fmt(v: string | number | null | undefined) {
   if (v == null) return "0";
   return Number(v).toLocaleString("ru-RU");
 }
+/** Сумма в валюте договора; для UZS-договоров и старых данных — в сумах. */
+function money(
+  amount: number | null | undefined,
+  amountUzs: string | number | null | undefined,
+  currency: Currency = "UZS",
+) {
+  if (currency === "USD" && amount != null) return formatMoney(amount, "USD");
+  return `${fmt(amountUzs)} сум`;
+}
+const day = (v: string | null | undefined) =>
+  v ? new Date(v).toLocaleDateString("ru-RU") : "";
+
 function pct(paid: string, total: string) {
   const t = Number(total);
   return t ? Math.min(100, Math.round((Number(paid) / t) * 100)) : 0;
@@ -81,7 +104,14 @@ export default function ContractDetailPage() {
   const [edMethod, setEdMethod] = useState<PaymentMethod>("INSTALLMENT");
   const [edStatus, setEdStatus] = useState("ACTIVE");
   const [edNotes, setEdNotes] = useState("");
+  const [edNumber, setEdNumber] = useState("");
+  const [edRate, setEdRate] = useState("");
+  const [edDiscountAmt, setEdDiscountAmt] = useState("");
+  const [edPenaltyRate, setEdPenaltyRate] = useState("");
+  const [edPenaltyGrace, setEdPenaltyGrace] = useState("");
+  const [edPenaltyMax, setEdPenaltyMax] = useState("");
   const [edSaving, setEdSaving] = useState(false);
+  const [settings, setSettings] = useState<CrmSettings | null>(null);
   const [edError, setEdError] = useState<string | null>(null);
 
   const [schedEditId, setSchedEditId] = useState<number | null>(null);
@@ -136,10 +166,25 @@ export default function ContractDetailPage() {
 
   const openEdit = () => {
     if (!contract) return;
-    setEdTotal(formatMoneyInput(String(contract.totalPriceUzs)));
-    setEdFirst(formatMoneyInput(String(contract.firstPaymentUzs)));
+    const cur = contract.currency ?? "UZS";
+    const dp = currencyDecimals(cur);
+    const amt = (v: number | undefined, uzs: string) =>
+      formatAmountInput(String(v ?? uzs), dp);
+    setEdTotal(amt(contract.totalAmount, contract.totalPriceUzs));
+    setEdFirst(amt(contract.firstPaymentAmount, contract.firstPaymentUzs));
     setEdTerm(String(contract.termMonths));
     setEdDiscount(String(contract.discountPercent ?? 0));
+    setEdDiscountAmt(
+      contract.discountAmount ? formatAmountInput(String(contract.discountAmount), dp) : "",
+    );
+    setEdNumber(contract.number);
+    setEdRate(
+      contract.exchangeRate ? formatAmountInput(String(contract.exchangeRate), 2) : "",
+    );
+    const opt = (v: number | null | undefined) => (v == null ? "" : String(v));
+    setEdPenaltyRate(opt(contract.penaltyRatePerDay));
+    setEdPenaltyGrace(opt(contract.penaltyGraceDays));
+    setEdPenaltyMax(opt(contract.penaltyMaxPercent));
     setEdMethod(contract.paymentMethod);
     setEdStatus(contract.status);
     setEdNotes(contract.notes ?? "");
@@ -151,19 +196,39 @@ export default function ContractDetailPage() {
     setEdSaving(true);
     setEdError(null);
     try {
+      // Пустое поле пени — вернуть к настройкам проекта (null)
+      const penalty = (v: string) => {
+        const t = v.trim().replace(",", ".");
+        return t ? Number(t) : null;
+      };
+      const isUsd = contract?.currency === "USD";
+      if (isUsd && parseAmountInput(edRate) <= 0) {
+        setEdError("Укажите курс (сумов за 1 USD)");
+        return;
+      }
       const updated = await contractsApi.update(projectId, contractId, {
-        totalPriceUzs: parseMoneyInput(edTotal),
-        firstPaymentUzs: parseMoneyInput(edFirst),
+        totalAmount: parseAmountInput(edTotal),
+        firstPaymentAmount: parseAmountInput(edFirst),
+        exchangeRate: isUsd ? parseAmountInput(edRate) : undefined,
+        discountAmount: parseAmountInput(edDiscountAmt),
+        number: edNumber.trim() || undefined,
         termMonths: Math.max(1, parseInt(edTerm || "1", 10)),
         discountPercent: Number(edDiscount) || 0,
+        penaltyRatePerDay: penalty(edPenaltyRate),
+        penaltyGraceDays: penalty(edPenaltyGrace),
+        penaltyMaxPercent: penalty(edPenaltyMax),
         paymentMethod: edMethod,
         status: edStatus,
         notes: edNotes.trim() || null,
       });
       setContract(updated);
       setEditOpen(false);
-    } catch {
-      setEdError("Не удалось сохранить изменения");
+    } catch (err) {
+      setEdError(
+        err instanceof Error && err.message
+          ? err.message
+          : "Не удалось сохранить изменения",
+      );
     } finally {
       setEdSaving(false);
     }
@@ -172,10 +237,15 @@ export default function ContractDetailPage() {
   const startSchedEdit = (item: {
     id: number;
     amountUzs: string;
+    amount?: number;
     dueDate: string;
   }) => {
     setSchedEditId(item.id);
-    setSchedAmount(formatMoneyInput(String(item.amountUzs)));
+    setSchedAmount(
+      contract?.currency === "USD" && item.amount != null
+        ? formatAmountInput(String(item.amount), 2)
+        : formatMoneyInput(String(item.amountUzs)),
+    );
     setSchedDate(item.dueDate.split("T")[0]);
   };
 
@@ -187,7 +257,7 @@ export default function ContractDetailPage() {
         projectId,
         contractId,
         schedEditId,
-        { amountUzs: parseMoneyInput(schedAmount), dueDate: schedDate },
+        { amount: parseAmountInput(schedAmount), dueDate: schedDate },
       );
       setContract(updated);
       setSchedEditId(null);
@@ -241,6 +311,18 @@ export default function ContractDetailPage() {
   useEffect(() => {
     load();
   }, [projectId, contractId]);
+
+  // Настройки проекта: пени по умолчанию (для подсказок и «Данных договора»)
+  useEffect(() => {
+    let alive = true;
+    crmSettingsApi
+      .get(projectId)
+      .then((s) => alive && setSettings(s))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
 
   const handleAddPayment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -316,6 +398,8 @@ export default function ContractDetailPage() {
   if (!contract) return null;
 
   const progress = pct(contract.paidUzs, contract.totalPriceUzs);
+  const edCur = contract.currency === "USD" ? "$" : "сум";
+  const edDp = currencyDecimals(contract.currency ?? "UZS");
 
   return (
     <div className="space-y-6">
@@ -423,12 +507,20 @@ export default function ContractDetailPage() {
         {[
           {
             label: "Сумма договора",
-            value: `${fmt(contract.totalPriceUzs)} сум`,
+            value: money(contract.totalAmount, contract.totalPriceUzs, contract.currency),
+            sub:
+              contract.currency === "USD"
+                ? `≈ ${fmt(contract.totalPriceUzs)} сум`
+                : undefined,
             style: "border-[#1E3A8A]/20 bg-blue-50",
           },
           {
             label: "Первый взнос",
-            value: `${fmt(contract.firstPaymentUzs)} сум`,
+            value: money(
+              contract.firstPaymentAmount,
+              contract.firstPaymentUzs,
+              contract.currency,
+            ),
             style: "",
           },
           { label: "Срок", value: `${contract.termMonths} мес.`, style: "" },
@@ -459,6 +551,9 @@ export default function ContractDetailPage() {
             <p className="text-xs font-black text-slate-900 leading-tight">
               {c.value}
             </p>
+            {"sub" in c && c.sub && (
+              <p className="mt-0.5 text-[10px] font-bold text-slate-400">{c.sub}</p>
+            )}
           </div>
         ))}
       </div>
@@ -481,8 +576,15 @@ export default function ContractDetailPage() {
           <span>{METHOD_LABEL[contract.paymentMethod]}</span>
           <span>
             Скидка:{" "}
-            {contract.discountPercent > 0
-              ? `${contract.discountPercent}%`
+            {contract.discountPercent > 0 || (contract.discountAmount ?? 0) > 0
+              ? [
+                  contract.discountPercent > 0 ? `${contract.discountPercent}%` : "",
+                  (contract.discountAmount ?? 0) > 0
+                    ? formatMoney(contract.discountAmount ?? 0, contract.currency ?? "UZS")
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
               : "—"}
           </span>
         </div>
@@ -692,9 +794,14 @@ export default function ContractDetailPage() {
                           <input
                             value={schedAmount}
                             onChange={(e) =>
-                              setSchedAmount(formatMoneyInput(e.target.value))
+                              setSchedAmount(
+                                formatAmountInput(
+                                  e.target.value,
+                                  currencyDecimals(contract.currency ?? "UZS"),
+                                ),
+                              )
                             }
-                            inputMode="numeric"
+                            inputMode="decimal"
                             className="flex-1 h-9 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A] bg-white"
                           />
                           <input
@@ -740,7 +847,12 @@ export default function ContractDetailPage() {
                         <span
                           className={`flex-1 font-black ${item.isPaid ? "text-emerald-600" : "text-slate-900"}`}
                         >
-                          {fmt(item.amountUzs)} сум
+                          {money(item.amount, item.amountUzs, contract.currency)}
+                          {contract.currency === "USD" && (
+                            <span className="ml-1.5 text-[11px] font-bold text-slate-400">
+                              ≈ {fmt(item.amountUzs)} сум
+                            </span>
+                          )}
                         </span>
                         {item.isPaid && item.paidAt && (
                           <span className="text-xs text-slate-400">
@@ -778,21 +890,75 @@ export default function ContractDetailPage() {
               <div>
                 <p className="font-black text-slate-900">
                   {contract.customer.name}
+                  {contract.customer.type === "LEGAL" && (
+                    <span className="ml-2 rounded-md bg-slate-100 px-1.5 py-0.5 align-middle text-[10px] font-black uppercase text-slate-500">
+                      Юр. лицо
+                    </span>
+                  )}
                 </p>
                 <p className="text-sm text-slate-500">
-                  {contract.customer.phone}
+                  {[contract.customer.phone, ...(contract.customer.extraPhones ?? [])]
+                    .map((p) => formatPhoneNumber(p))
+                    .join(", ")}
                 </p>
               </div>
             </div>
             <div className="space-y-2 text-sm">
-              {contract.customer.passportSeries && (
-                <InfoRow
-                  label="Паспорт"
-                  value={`${contract.customer.passportSeries} ${contract.customer.passportNumber ?? ""}`}
-                />
-              )}
-              {contract.customer.pinfl && (
-                <InfoRow label="ПИНФЛ" value={contract.customer.pinfl} />
+              {contract.customer.type === "LEGAL" ? (
+                <>
+                  {contract.customer.inn && (
+                    <InfoRow label="ИНН" value={contract.customer.inn} />
+                  )}
+                  {contract.customer.directorName && (
+                    <InfoRow label="Директор" value={contract.customer.directorName} />
+                  )}
+                  {contract.customer.bankName && (
+                    <InfoRow label="Банк" value={contract.customer.bankName} />
+                  )}
+                  {contract.customer.bankMfo && (
+                    <InfoRow label="МФО" value={contract.customer.bankMfo} />
+                  )}
+                  {contract.customer.bankAccount && (
+                    <InfoRow label="Р/с" value={contract.customer.bankAccount} />
+                  )}
+                </>
+              ) : (
+                <>
+                  {(contract.customer.passportSeries ||
+                    contract.customer.passportNumber) && (
+                    <InfoRow
+                      label="Паспорт"
+                      value={`${contract.customer.passportSeries ?? ""} ${contract.customer.passportNumber ?? ""}`.trim()}
+                    />
+                  )}
+                  {(contract.customer.passportIssuedBy ||
+                    contract.customer.passportIssuedAt) && (
+                    <InfoRow
+                      label="Выдан"
+                      value={[
+                        contract.customer.passportIssuedBy,
+                        day(contract.customer.passportIssuedAt),
+                      ]
+                        .filter(Boolean)
+                        .join(", ")}
+                    />
+                  )}
+                  {contract.customer.passportExpiresAt && (
+                    <InfoRow
+                      label="Действителен до"
+                      value={day(contract.customer.passportExpiresAt)}
+                    />
+                  )}
+                  {contract.customer.birthDate && (
+                    <InfoRow
+                      label="Дата рождения"
+                      value={day(contract.customer.birthDate)}
+                    />
+                  )}
+                  {contract.customer.pinfl && (
+                    <InfoRow label="ПИНФЛ" value={contract.customer.pinfl} />
+                  )}
+                </>
               )}
               {contract.customer.address && (
                 <InfoRow label="Адрес" value={contract.customer.address} />
@@ -858,6 +1024,21 @@ export default function ContractDetailPage() {
                   "ru-RU",
                 )}
               />
+              <InfoRow
+                label="Валюта"
+                value={
+                  contract.currency === "USD"
+                    ? `USD, курс ${fmt(contract.exchangeRate)} сум`
+                    : "Сум"
+                }
+              />
+              {contract.pricePerM2 != null && contract.pricePerM2 > 0 && (
+                <InfoRow
+                  label="Цена 1 м² по договору"
+                  value={formatMoney(contract.pricePerM2, contract.currency ?? "UZS")}
+                />
+              )}
+              <InfoRow label="Пени" value={penaltyText(contract, settings)} />
               <InfoRow
                 label="Ответственный"
                 value={contract.manager?.name ?? "—"}
@@ -935,25 +1116,50 @@ export default function ContractDetailPage() {
               )}
 
               <div className="grid grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Номер договора
+                  </span>
+                  <input
+                    value={edNumber}
+                    onChange={(e) => setEdNumber(e.target.value)}
+                    className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
+                  />
+                </label>
+                {contract.currency === "USD" ? (
+                  <label className="space-y-1">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                      Курс, сум за 1 $
+                    </span>
+                    <input
+                      value={edRate}
+                      onChange={(e) => setEdRate(formatAmountInput(e.target.value, 2))}
+                      inputMode="decimal"
+                      className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
+                    />
+                  </label>
+                ) : (
+                  <div />
+                )}
                 <label className="col-span-2 space-y-1">
                   <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-                    Сумма договора (сум)
+                    Сумма договора ({edCur})
                   </span>
                   <input
                     value={edTotal}
-                    onChange={(e) => setEdTotal(formatMoneyInput(e.target.value))}
-                    inputMode="numeric"
+                    onChange={(e) => setEdTotal(formatAmountInput(e.target.value, edDp))}
+                    inputMode="decimal"
                     className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
                   />
                 </label>
                 <label className="space-y-1">
                   <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-                    Первый взнос (сум)
+                    Первый взнос ({edCur})
                   </span>
                   <input
                     value={edFirst}
-                    onChange={(e) => setEdFirst(formatMoneyInput(e.target.value))}
-                    inputMode="numeric"
+                    onChange={(e) => setEdFirst(formatAmountInput(e.target.value, edDp))}
+                    inputMode="decimal"
                     className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
                   />
                 </label>
@@ -979,6 +1185,17 @@ export default function ContractDetailPage() {
                     max={100}
                     value={edDiscount}
                     onChange={(e) => setEdDiscount(e.target.value)}
+                    className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Скидка ({edCur})
+                  </span>
+                  <input
+                    value={edDiscountAmt}
+                    onChange={(e) => setEdDiscountAmt(formatAmountInput(e.target.value, edDp))}
+                    inputMode="decimal"
                     className="w-full h-10 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
                   />
                 </label>
@@ -1014,6 +1231,29 @@ export default function ContractDetailPage() {
                     ))}
                   </select>
                 </label>
+                <div className="col-span-2 grid grid-cols-3 gap-3 rounded-xl border border-slate-100 p-3">
+                  <p className="col-span-3 text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Пени (пусто — как в настройках проекта)
+                  </p>
+                  {(
+                    [
+                      ["% в день", edPenaltyRate, setEdPenaltyRate, settings?.penaltyRatePerDay],
+                      ["Льгота, дн.", edPenaltyGrace, setEdPenaltyGrace, settings?.penaltyGraceDays],
+                      ["Не более, %", edPenaltyMax, setEdPenaltyMax, settings?.penaltyMaxPercent],
+                    ] as const
+                  ).map(([label, value, setter, def]) => (
+                    <label key={label} className="space-y-1">
+                      <span className="text-[10px] font-bold text-slate-500">{label}</span>
+                      <input
+                        value={value}
+                        onChange={(e) => setter(e.target.value.replace(/[^\d.,]/g, ""))}
+                        placeholder={def != null ? String(def) : "—"}
+                        inputMode="decimal"
+                        className="w-full h-9 px-3 text-sm font-bold text-slate-900 border border-slate-200 rounded-xl outline-none focus:border-[#1E3A8A]"
+                      />
+                    </label>
+                  ))}
+                </div>
                 <label className="col-span-2 space-y-1">
                   <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
                     Примечание
@@ -1028,7 +1268,8 @@ export default function ContractDetailPage() {
 
               <div className="rounded-xl bg-amber-50 border border-amber-100 px-3 py-2 text-[11px] font-bold leading-snug text-amber-800">
                 Изменение первого взноса автоматически поправит платёж
-                «Первоначальный взнос». График платежей при смене суммы/срока
+                «Первоначальный взнос». Новый курс пересчитает суммы в сумах
+                по договору и графику. График платежей при смене суммы/срока
                 не пересобирается — при необходимости отредактируйте строки
                 графика вручную на вкладке «График». Статус «Отменён»
                 освободит квартиру.
@@ -1162,6 +1403,20 @@ export default function ContractDetailPage() {
         </div>
       )}
     </div>
+  );
+}
+
+function penaltyText(c: Contract, s: CrmSettings | null): string {
+  const own = c.penaltyRatePerDay != null;
+  const rate = own ? c.penaltyRatePerDay : s?.penaltyRatePerDay;
+  if (!rate) return own ? "Без пени" : "Не настроены";
+  const grace = c.penaltyGraceDays ?? s?.penaltyGraceDays ?? 0;
+  const max = c.penaltyMaxPercent ?? s?.penaltyMaxPercent;
+  return (
+    `${rate}% в день` +
+    (grace ? `, льгота ${grace} дн.` : "") +
+    (max ? `, не более ${max}%` : "") +
+    (own ? "" : " (проект)")
   );
 }
 

@@ -18,6 +18,8 @@ export type RenovationState =
   | "DESIGNER_RENOVATION";
 export type ApartmentClass = "ECONOMY" | "COMFORT" | "BUSINESS" | "PREMIUM";
 export type CustomerPaymentType = "DEPOSIT" | "INSTALLMENT" | "FULL" | "OTHER";
+export type Currency = "UZS" | "USD";
+export type CustomerType = "INDIVIDUAL" | "LEGAL";
 
 export interface Apartment {
   id: number;
@@ -40,25 +42,59 @@ export interface Apartment {
 
 export interface Customer {
   id: number;
+  type?: CustomerType;
   name: string;
   phone: string;
+  /** Дополнительные телефоны (только цифры, 998XXXXXXXXX). */
+  extraPhones?: string[];
   passportSeries: string | null;
   passportNumber: string | null;
   passportIssuedBy: string | null;
   passportIssuedAt: string | null;
+  passportExpiresAt?: string | null;
   pinfl: string | null;
   birthDate: string | null;
   address: string | null;
   city: string | null;
   region: string | null;
   email: string | null;
+  /** Юр. лицо: ИНН, директор, банковские реквизиты. */
+  inn?: string | null;
+  directorName?: string | null;
+  bankName?: string | null;
+  bankMfo?: string | null;
+  bankAccount?: string | null;
   accessCode: string;
+}
+
+/** Поля карточки клиента, которые принимает API (create/update). */
+export interface CustomerProfileInput {
+  type?: CustomerType;
+  extraPhones?: string[];
+  passportSeries?: string | null;
+  passportNumber?: string | null;
+  passportIssuedBy?: string | null;
+  passportIssuedAt?: string | null;
+  passportExpiresAt?: string | null;
+  pinfl?: string | null;
+  birthDate?: string | null;
+  address?: string | null;
+  city?: string | null;
+  region?: string | null;
+  email?: string | null;
+  inn?: string | null;
+  directorName?: string | null;
+  bankName?: string | null;
+  bankMfo?: string | null;
+  bankAccount?: string | null;
 }
 
 export interface PaymentScheduleItem {
   id: number;
   dueDate: string;
   amountUzs: string;
+  /** Сумма в валюте договора. */
+  amount?: number;
   isPaid: boolean;
   paidAt: string | null;
   sortOrder: number;
@@ -101,6 +137,18 @@ export interface Contract {
   termMonths: number;
   paymentDay: number | null;
   monthlyAmountUzs: string | null;
+  /** Валюта договора и суммы в ней (для UZS совпадают с *Uzs). */
+  currency?: Currency;
+  exchangeRate?: number | null;
+  totalAmount?: number;
+  firstPaymentAmount?: number;
+  monthlyAmount?: number | null;
+  discountAmount?: number;
+  pricePerM2?: number | null;
+  /** Пени по договору; null — берутся настройки проекта. */
+  penaltyRatePerDay?: number | null;
+  penaltyGraceDays?: number | null;
+  penaltyMaxPercent?: number | null;
   contractDate: string;
   notes: string | null;
   paidUzs: string;
@@ -198,7 +246,8 @@ export const contractsApi = {
     projectId: number,
     contractId: number,
     itemId: number,
-    body: { amountUzs?: number; dueDate?: string },
+    /** amount — в валюте договора; amountUzs — устаревшее поле. */
+    body: { amount?: number; amountUzs?: number; dueDate?: string },
   ) =>
     apiFetch<Contract>(
       `/projects/${projectId}/contracts/${contractId}/schedule/${itemId}`,
@@ -243,6 +292,57 @@ export const contractsApi = {
       process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3002";
     return `${base}/projects/${projectId}/contracts/${contractId}/documents/${type}?lang=${lang}`;
   },
+};
+
+// ── CRM settings (нумерация договоров, валюта, пени, бронь) ─────────────────────
+
+export interface CrmSettings {
+  projectId: number;
+  contractNumberPrefix: string | null;
+  contractNumberNext: number;
+  contractNumberPad: number;
+  defaultCurrency: Currency;
+  usdRate: number | null;
+  penaltyRatePerDay: number | null;
+  penaltyGraceDays: number;
+  penaltyMaxPercent: number | null;
+  bookingDefaultDays: number;
+  /** Префикс с учётом значения по умолчанию (первые буквы названия проекта). */
+  effectivePrefix: string;
+  /** Номер, который получит следующий договор. */
+  nextContractNumber: string;
+}
+
+export type CrmSettingsUpdate = Partial<
+  Pick<
+    CrmSettings,
+    | "contractNumberPrefix"
+    | "contractNumberNext"
+    | "contractNumberPad"
+    | "defaultCurrency"
+    | "usdRate"
+    | "penaltyRatePerDay"
+    | "penaltyGraceDays"
+    | "penaltyMaxPercent"
+    | "bookingDefaultDays"
+  >
+>;
+
+export const crmSettingsApi = {
+  get: (projectId: number) =>
+    apiFetch<CrmSettings>(`/projects/${projectId}/crm-settings`),
+
+  update: (projectId: number, body: CrmSettingsUpdate) =>
+    apiFetch<CrmSettings>(`/projects/${projectId}/crm-settings`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+
+  /** Курс ЦБ Узбекистана (сумов за 1 USD) на дату; rate=null, если ЦБ недоступен. */
+  usdRate: (projectId: number, date?: string) =>
+    apiFetch<{ rate: number | null; date: string | null; source: string | null }>(
+      `/projects/${projectId}/crm-settings/usd-rate${date ? `?date=${encodeURIComponent(date)}` : ""}`,
+    ),
 };
 
 // ── Document download (authenticated) ───────────────────────────────────────────

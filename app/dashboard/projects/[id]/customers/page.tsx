@@ -20,7 +20,15 @@ import { apiFetch } from "@/lib/api";
 import { formatMoneyInput, formatUzs, parseMoneyInput } from "@/lib/currency";
 import { formatPhoneInput, formatPhoneNumber, phoneDigitsOnly } from "@/lib/format";
 import { hasUltimateWorkspaceAccess } from "@/lib/subscription-access";
-import { contractsApi } from "@/lib/crm-api";
+import { contractsApi, type Customer } from "@/lib/crm-api";
+import CustomerProfileFields, {
+  CustomerTypeToggle,
+  draftFromCustomer,
+  emptyProfileDraft,
+  profilePayload,
+  validateProfileDraft,
+  type ProfileDraft,
+} from "@/components/crm/CustomerProfileFields";
 
 type ApartmentOpt = {
   id: number;
@@ -39,7 +47,9 @@ type CustomerFinance = {
   debtUzs: number;
 };
 
-type CustomerRow = {
+type CustomerRow = Partial<
+  Omit<Customer, "id" | "name" | "phone" | "accessCode">
+> & {
   id: number;
   name: string;
   phone: string;
@@ -121,8 +131,15 @@ export default function ProjectCustomersPage() {
     return rows.filter((r) => {
       if (q) {
         const matchName = r.name.toLowerCase().includes(q);
+        // Поиск по цифрам: основной и доп. телефоны, паспорт, ПИНФЛ, ИНН
         const matchPhone = digits
-          ? r.phone.replace(/\D/g, "").includes(digits)
+          ? [
+              r.phone,
+              ...(r.extraPhones ?? []),
+              r.passportNumber,
+              r.pinfl,
+              r.inn,
+            ].some((v) => (v ?? "").replace(/\D/g, "").includes(digits))
           : false;
         const matchApt = r.apartment
           ? String(r.apartment.number).toLowerCase().includes(q)
@@ -143,6 +160,7 @@ export default function ProjectCustomersPage() {
   const [editTotal, setEditTotal] = useState("");
   const [editMonthly, setEditMonthly] = useState("");
   const [editNotes, setEditNotes] = useState("");
+  const [editProfile, setEditProfile] = useState<ProfileDraft>(emptyProfileDraft);
 
   const [payOpenId, setPayOpenId] = useState<number | null>(null);
   const [payDetail, setPayDetail] = useState<CustomerDetail | null>(null);
@@ -171,6 +189,7 @@ export default function ProjectCustomersPage() {
         : "",
     );
     setEditNotes(editRow.notes ?? "");
+    setEditProfile(draftFromCustomer(editRow));
   }, [editRow]);
 
   const loadPayDetail = useCallback(
@@ -328,10 +347,16 @@ export default function ProjectCustomersPage() {
   const submitEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editId) return;
+    const profileProblem = validateProfileDraft(editProfile);
+    if (profileProblem) {
+      setError(profileProblem);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
       const body: Record<string, unknown> = {
+        ...profilePayload(editProfile, "update"),
         name: editName.trim(),
         phone: phoneDigitsOnly(editPhone) || editPhone.trim(),
         apartmentId: editAptId ? Number(editAptId) : null,
@@ -868,7 +893,7 @@ export default function ProjectCustomersPage() {
 
       {editId != null && editRow && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
-          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-[2rem] bg-white p-8 shadow-2xl">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-[2rem] bg-white p-8 shadow-2xl">
             <div className="mb-6 flex items-center justify-between">
               <h3 className="text-xl font-black text-[#1E3A8A]">{t("editTitle")}</h3>
               <button
@@ -881,9 +906,23 @@ export default function ProjectCustomersPage() {
               </button>
             </div>
             <form onSubmit={submitEdit} className="space-y-4">
+              {error && (
+                <p className="rounded-xl border border-red-100 bg-red-50 px-3 py-2 text-xs font-bold text-red-600">
+                  {error}
+                </p>
+              )}
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                  Тип покупателя
+                </span>
+                <CustomerTypeToggle
+                  value={editProfile.type}
+                  onChange={(type) => setEditProfile((p) => ({ ...p, type }))}
+                />
+              </div>
               <label className="block space-y-1">
                 <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-                  {t("name")}
+                  {editProfile.type === "LEGAL" ? "Наименование организации" : t("name")}
                 </span>
                 <input
                   className={inputClass}
@@ -906,6 +945,14 @@ export default function ProjectCustomersPage() {
                   autoComplete="tel"
                 />
               </label>
+              <div className="grid grid-cols-2 gap-3">
+                <CustomerProfileFields
+                  value={editProfile}
+                  onChange={setEditProfile}
+                  inputCls={inputClass}
+                  labelCls="mb-1 block text-[10px] font-black uppercase tracking-widest text-slate-500"
+                />
+              </div>
               <label className="block space-y-1">
                 <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
                   {t("apartment")}
