@@ -7,6 +7,7 @@ import {
   ArrowLeft,
   LayoutGrid,
   Grid3x3,
+  CalendarClock,
   Users,
   FileText,
   Wallet,
@@ -31,6 +32,7 @@ type Tab = {
 const TABS: Tab[] = [
   { seg: "", label: "Обзор", icon: LayoutGrid },
   { seg: "chessboard", label: "Шахматка", icon: Grid3x3, perm: "chessboard", ultra: true },
+  { seg: "bookings", label: "Брони", icon: CalendarClock, perm: "chessboard", ultra: true },
   { seg: "customers", label: "Клиенты", icon: Users, perm: "customers", ultra: true },
   { seg: "contracts", label: "Договоры", icon: FileText, perm: "contracts", ultra: true },
   { seg: "finance", label: "Финансы", icon: Wallet, perm: "finance", ultra: true },

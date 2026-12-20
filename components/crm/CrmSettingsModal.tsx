@@ -49,6 +49,7 @@ export default function CrmSettingsModal({ projectId, onClose, onSaved }: Props)
   const [penaltyRate, setPenaltyRate] = useState("");
   const [penaltyGrace, setPenaltyGrace] = useState("0");
   const [penaltyMax, setPenaltyMax] = useState("");
+  const [bookingDays, setBookingDays] = useState("3");
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +71,7 @@ export default function CrmSettingsModal({ projectId, onClose, onSaved }: Props)
         setPenaltyRate(str(s.penaltyRatePerDay));
         setPenaltyGrace(String(s.penaltyGraceDays));
         setPenaltyMax(str(s.penaltyMaxPercent));
+        setBookingDays(String(s.bookingDefaultDays));
       })
       .catch((e: unknown) => {
         if (alive) {
@@ -111,6 +113,7 @@ export default function CrmSettingsModal({ projectId, onClose, onSaved }: Props)
       penaltyRatePerDay: num(penaltyRate),
       penaltyGraceDays: Math.max(0, parseInt(penaltyGrace || "0", 10) || 0),
       penaltyMaxPercent: num(penaltyMax),
+      bookingDefaultDays: Math.min(90, Math.max(1, parseInt(bookingDays || "3", 10) || 3)),
     };
     setSaving(true);
     try {
@@ -275,6 +278,21 @@ export default function CrmSettingsModal({ projectId, onClose, onSaved }: Props)
               </div>
               <p className={hintCls}>
                 Применяются ко всем договорам проекта, если в самом договоре не указано иное.
+              </p>
+            </section>
+
+            <section className="space-y-3">
+              <p className="text-[11px] font-black uppercase tracking-widest text-[#1E3A8A]">
+                Бронирование
+              </p>
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className={labelCls}>Срок брони, дней</label>
+                  <input className={inputCls} value={bookingDays} onChange={(e) => setBookingDays(e.target.value.replace(/\D/g, "").slice(0, 2))} inputMode="numeric" />
+                </div>
+              </div>
+              <p className={hintCls}>
+                Срок по умолчанию для новой брони (1–90 дней). Когда он истекает, бронь снимается сама и квартира возвращается в продажу.
               </p>
             </section>
 
