@@ -4,16 +4,15 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
-  ArrowLeft,
   Copy,
   Loader2,
   RefreshCw,
   Users,
   Pencil,
+  Plus,
   X,
   CreditCard,
   Search,
-  AlertTriangle,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { apiFetch, apiFetchAll } from "@/lib/api";
@@ -41,6 +40,17 @@ import {
   type PayMethod,
   type PaymentChannel,
 } from "@/lib/crm-api";
+import {
+  PageHeader,
+  Pager,
+  TableState,
+  btnCls,
+  btnPrimaryCls,
+  cardCls,
+  contractHref,
+  inputCls,
+  theadCls,
+} from "@/components/crm/crm-shared";
 import CustomerProfileFields, {
   CustomerTypeToggle,
   draftFromCustomer,
@@ -103,6 +113,11 @@ type CustomerPayment = {
   type: string;
 };
 
+const LIMIT = 50;
+
+const iconBtnCls =
+  "inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-50";
+
 const KASSA: PayMethod[] = ["CASH", "TERMINAL", "P2P", "BANK"];
 
 function balanceText(b: CurrencyBalance | null | undefined): string {
@@ -140,7 +155,6 @@ export default function ProjectCustomersPage() {
   const projectId = Number(params.id);
   const t = useTranslations("Dashboard.customers");
 
-  const [projectName, setProjectName] = useState("");
   const [rows, setRows] = useState<CustomerRow[]>([]);
   const [searchText, setSearchText] = useState("");
   const [filterMode, setFilterMode] = useState<CustomerFilter>("all");
@@ -151,6 +165,8 @@ export default function ProjectCustomersPage() {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [createOpen, setCreateOpen] = useState(false);
+  const [page, setPage] = useState(1);
   const [createName, setCreateName] = useState("");
   const [createPhone, setCreatePhone] = useState("");
   const [createAptId, setCreateAptId] = useState<string>("");
@@ -198,6 +214,10 @@ export default function ProjectCustomersPage() {
       return true;
     });
   }, [rows, searchText, filterMode]);
+  const pageRows = filteredRows.slice((page - 1) * LIMIT, page * LIMIT);
+  // Редкие колонки показываем, только если они у кого-то заполнены
+  const showMonthly = rows.some((r) => r.monthlyDueUzs != null);
+  const showBalance = rows.some((r) => r.balance);
   const [editName, setEditName] = useState("");
   const [editPhone, setEditPhone] = useState("");
   const [editAptId, setEditAptId] = useState<string>("");
@@ -283,24 +303,40 @@ export default function ProjectCustomersPage() {
     }
     void loadPayDetail(payOpenId);
 
-    // Find linked contract for this customer's apartment to sync payments
+    // Платёж записываем в договор клиента. Ищем по телефону, а не среди
+    // последних 200 договоров: в большом проекте старый договор туда не попадёт,
+    // и платёж не зачтётся в график.
     const customer = rows.find((r) => r.id === payOpenId);
-    if (customer?.apartmentId) {
-      void (async () => {
-        try {
-          const res = await contractsApi.list(projectId, { limit: "200" });
-          const linked = res.items.find(
-            (c) => c.apartment?.id === customer.apartmentId,
-          );
-          if (linked) {
-            setPayContractId(linked.id);
-            setPayContractNumber(linked.number);
-          }
-        } catch {
-          /* non-fatal */
+    if (!customer) return;
+    // Сразу ставим договор, долг которого показан в строке клиента
+    setPayContractId(customer.finance?.contractId ?? null);
+    setPayContractNumber(customer.finance?.contractNumber ?? null);
+    if (!customer.apartmentId) return;
+    // и уточняем, если к квартире клиента привязан другой его договор
+    let alive = true;
+    void (async () => {
+      try {
+        const res = await contractsApi.list(projectId, {
+          search: customer.phone,
+          limit: "200",
+        });
+        const linked = res.items.find(
+          (c) =>
+            c.status !== "CANCELED" &&
+            c.customer.id === customer.id &&
+            c.apartment?.id === customer.apartmentId,
+        );
+        if (alive && linked) {
+          setPayContractId(linked.id);
+          setPayContractNumber(linked.number);
         }
-      })();
-    }
+      } catch {
+        /* остаётся договор из строки клиента */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
   }, [payOpenId, loadPayDetail, rows, projectId]);
 
   const load = useCallback(async () => {
@@ -310,10 +346,8 @@ export default function ProjectCustomersPage() {
     setPlanLocked(false);
     try {
       const proj = await apiFetch<{
-        name: string;
         subscription?: { plan: string; status: string };
       }>(`/projects/${projectId}`);
-      setProjectName(proj.name);
       if (!hasUltimateWorkspaceAccess(proj.subscription)) {
         setPlanLocked(true);
         setRows([]);
@@ -397,6 +431,7 @@ export default function ProjectCustomersPage() {
       setCreateTotal("");
       setCreateMonthly("");
       setCreateNotes("");
+      setCreateOpen(false);
       await load();
       setNotice(t("created"));
       setTimeout(() => setNotice(null), 2500);
@@ -598,32 +633,12 @@ export default function ProjectCustomersPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-10 pb-24 animate-in fade-in duration-500">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-4">
-          <Link
-            href="/dashboard/projects"
-            className="flex h-12 w-12 items-center justify-center rounded-2xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-            aria-label={t("back")}
-          >
-            <ArrowLeft className="h-5 w-5" />
-          </Link>
-          <div>
-            <h1 className="text-3xl font-black tracking-tight text-[#1E3A8A]">
-              {t("title")}
-            </h1>
-            <p className="text-slate-500 font-medium">
-              {projectName} · {t("subtitle")}
-            </p>
-          </div>
-        </div>
-        <Link
-          href={`/dashboard/projects/${projectId}/chessboard`}
-          className="inline-flex items-center justify-center gap-2 rounded-2xl border border-slate-200 px-5 py-3 text-xs font-black uppercase tracking-widest text-slate-700 hover:bg-slate-50"
-        >
-          {t("openChessboard")}
-        </Link>
-      </div>
+    <div className="space-y-5 animate-in fade-in duration-500">
+      <PageHeader title={t("title")} sub={t("listHint")}>
+        <button type="button" onClick={() => setCreateOpen(true)} className={btnPrimaryCls}>
+          <Plus className="h-4 w-4" /> {t("createTitle")}
+        </button>
+      </PageHeader>
 
       {notice && (
         <div className="rounded-2xl border border-emerald-100 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-800">
@@ -636,270 +651,308 @@ export default function ProjectCustomersPage() {
         </div>
       )}
 
-      <section className="rounded-[2rem] border border-slate-100 bg-white p-8 shadow-sm">
-        <div className="mb-6 flex items-center gap-2">
-          <Users className="h-6 w-6 text-[#1E3A8A]" />
-          <h2 className="text-lg font-black text-slate-900">{t("createTitle")}</h2>
-        </div>
-        <form onSubmit={submitCreate} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <label className="space-y-1 sm:col-span-1">
-            <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-              {t("name")}
-            </span>
+      <section className={`${cardCls} overflow-hidden`}>
+        <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 p-3">
+          <div className="relative min-w-[220px] flex-1 sm:max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
-              className={inputClass}
-              value={createName}
-              onChange={(e) => setCreateName(e.target.value)}
-              required
-              minLength={2}
+              value={searchText}
+              onChange={(e) => {
+                setSearchText(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Имя, телефон, паспорт, квартира…"
+              className={`${inputCls} w-full pl-9`}
             />
-          </label>
-          <label className="space-y-1 sm:col-span-1">
-            <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-              {t("phone")}
-            </span>
-            <input
-              className={inputClass}
-              value={createPhone}
-              onChange={(e) => setCreatePhone(formatPhoneInput(e.target.value))}
-              required
-              placeholder="+998 __ ___ __ __"
-              autoComplete="tel"
-            />
-          </label>
-          <label className="space-y-1 sm:col-span-1">
-            <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-              {t("apartment")}
-            </span>
-            <select
-              className={inputClass}
-              value={createAptId}
-              onChange={(e) => setCreateAptId(e.target.value)}
-            >
-              <option value="">{t("apartmentOptional")}</option>
-              {apartments.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {aptLabel(a)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-              {t("totalPrice")}
-            </span>
-            <input
-              className={inputClass}
-              inputMode="numeric"
-              value={createTotal}
-              onChange={(e) =>
-                setCreateTotal(formatMoneyInput(e.target.value))
-              }
-              placeholder="0"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-              {t("monthlyDue")}
-            </span>
-            <input
-              className={inputClass}
-              inputMode="numeric"
-              value={createMonthly}
-              onChange={(e) =>
-                setCreateMonthly(formatMoneyInput(e.target.value))
-              }
-              placeholder="0"
-            />
-          </label>
-          <label className="space-y-1 sm:col-span-2 lg:col-span-3">
-            <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-              {t("notes")}
-            </span>
-            <input
-              className={inputClass}
-              value={createNotes}
-              onChange={(e) => setCreateNotes(e.target.value)}
-            />
-          </label>
-          <div className="sm:col-span-2 lg:col-span-3 flex justify-end">
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1E3A8A] px-8 py-3 text-sm font-black uppercase tracking-widest text-white shadow-lg disabled:opacity-50"
-            >
-              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              {t("createBtn")}
-            </button>
           </div>
-        </form>
-      </section>
-
-      <section className="overflow-hidden rounded-[2rem] border border-slate-100 bg-white shadow-sm">
-        <div className="border-b border-slate-100 px-6 py-4">
-          <h2 className="text-lg font-black text-slate-900">{t("listTitle")}</h2>
-          <p className="text-xs font-medium text-slate-500">{t("listHint")}</p>
-
-          {/* Search + filters */}
-          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
-            <div className="relative w-full sm:max-w-xs">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                value={searchText}
-                onChange={(e) => setSearchText(e.target.value)}
-                placeholder="Поиск по имени, телефону, квартире…"
-                className="h-10 w-full rounded-xl border border-slate-200 pl-9 pr-3 text-sm font-medium text-slate-900 outline-none focus:border-[#1E3A8A] focus:ring-2 focus:ring-[#1E3A8A]/15"
-              />
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {(
-                [
-                  { key: "all", label: "Все" },
-                  { key: "debtors", label: `Должники${debtorsCount ? ` (${debtorsCount})` : ""}` },
-                  { key: "installment", label: "В рассрочке" },
-                  { key: "paid", label: "Оплачено" },
-                ] as { key: CustomerFilter; label: string }[]
-              ).map((f) => (
-                <button
-                  key={f.key}
-                  type="button"
-                  onClick={() => setFilterMode(f.key)}
-                  className={`inline-flex items-center gap-1 rounded-xl px-3 py-2 text-[11px] font-black uppercase tracking-widest transition ${
-                    filterMode === f.key
-                      ? f.key === "debtors"
-                        ? "bg-red-500 text-white"
-                        : "bg-[#1E3A8A] text-white"
-                      : "border border-slate-200 text-slate-600 hover:bg-slate-50"
-                  }`}
-                >
-                  {f.key === "debtors" ? (
-                    <AlertTriangle className="h-3 w-3" />
-                  ) : null}
-                  {f.label}
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { key: "all", label: "Все" },
+                { key: "debtors", label: `Должники${debtorsCount ? ` · ${debtorsCount}` : ""}` },
+                { key: "installment", label: "В рассрочке" },
+                { key: "paid", label: "Оплачено" },
+              ] as { key: CustomerFilter; label: string }[]
+            ).map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                aria-pressed={filterMode === f.key}
+                onClick={() => {
+                  setFilterMode(f.key);
+                  setPage(1);
+                }}
+                className={`h-10 rounded-xl px-3 text-sm font-semibold transition-colors ${
+                  filterMode === f.key
+                    ? "bg-[#1E3A8A] text-white"
+                    : "border border-slate-200 text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
           </div>
+          <span className="ml-auto text-sm text-slate-500">
+            {filteredRows.length === rows.length
+              ? `Всего ${rows.length}`
+              : `Найдено ${filteredRows.length} из ${rows.length}`}
+          </span>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-slate-50 text-[10px] font-black uppercase tracking-widest text-slate-500">
+          <table className="w-full text-sm">
+            <thead className={theadCls}>
               <tr>
-                <th className="px-4 py-4">{t("name")}</th>
-                <th className="px-4 py-4">{t("phone")}</th>
-                <th className="px-4 py-4">{t("apartmentShort")}</th>
-                <th className="px-4 py-4">Финансы</th>
-                <th className="px-4 py-4">{t("accessCode")}</th>
-                <th className="px-4 py-4">{t("monthlyDueShort")}</th>
-                <th className="px-4 py-4 text-right">{t("actions")}</th>
+                <th className="px-4 py-3">{t("name")}</th>
+                <th className="px-4 py-3">{t("apartmentShort")}</th>
+                <th className="px-4 py-3">Договор</th>
+                <th className="px-4 py-3 text-right">Остаток</th>
+                <th className="px-4 py-3 text-right">Просрочено</th>
+                {showBalance && <th className="px-4 py-3 text-right">Баланс</th>}
+                {showMonthly && <th className="px-4 py-3 text-right">{t("monthlyDueShort")}</th>}
+                <th className="px-4 py-3">{t("accessCode")}</th>
+                <th className="px-4 py-3 text-right">{t("actions")}</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-50">
-              {filteredRows.map((r) => (
-                <tr key={r.id} className="hover:bg-slate-50/60">
-                  <td className="px-4 py-3 font-bold text-slate-900">{r.name}</td>
-                  <td className="px-4 py-3 text-slate-600">
-                    {formatPhoneNumber(r.phone)}
-                  </td>
-                  <td className="px-4 py-3 text-slate-700">
-                    {r.apartment
-                      ? `${(r.apartment.sectionKey ?? "").trim() ? `${r.apartment.sectionKey} · ` : ""}№${r.apartment.number}`
-                      : "—"}
-                  </td>
-                  <td className="px-4 py-3">
-                    {r.finance ? (
-                      <div className="space-y-0.5">
-                        {r.finance.debtUzs > 0 ? (
-                          <span className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2 py-0.5 text-[11px] font-black text-red-600">
-                            <AlertTriangle className="h-3 w-3" />
-                            Долг {formatUzs(r.finance.debtUzs)}
-                          </span>
-                        ) : r.finance.remainingUzs <= 0 ? (
-                          <span className="inline-flex rounded-lg bg-emerald-50 px-2 py-0.5 text-[11px] font-black text-emerald-700">
-                            Оплачено
-                          </span>
-                        ) : (
-                          <span className="inline-flex rounded-lg bg-amber-50 px-2 py-0.5 text-[11px] font-black text-amber-700">
-                            Остаток {formatUzs(r.finance.remainingUzs)}
-                          </span>
-                        )}
-                        <p className="text-[10px] text-slate-400">
-                          №{r.finance.contractNumber}
-                        </p>
-                        {r.balance && (
-                          <p className="text-[10px] font-black text-amber-700">
-                            Баланс {balanceText(r.balance)}
-                          </p>
-                        )}
-                      </div>
-                    ) : r.balance ? (
-                      <span className="inline-flex rounded-lg bg-amber-50 px-2 py-0.5 text-[11px] font-black text-amber-700">
-                        Баланс {balanceText(r.balance)}
-                      </span>
-                    ) : (
-                      <span className="text-xs text-slate-300">—</span>
+            <tbody className="divide-y divide-slate-100">
+              {pageRows.map((r) => {
+                const f = r.finance;
+                return (
+                  <tr key={r.id} className="transition-colors hover:bg-slate-50">
+                    <td className="px-4 py-2.5">
+                      <p
+                        className="max-w-[220px] truncate font-semibold text-slate-900 min-[1700px]:max-w-[340px]"
+                        title={r.name}
+                      >
+                        {r.name}
+                      </p>
+                      <a
+                        href={`tel:+${r.phone.replace(/\D/g, "")}`}
+                        className="whitespace-nowrap text-xs text-slate-500 hover:text-[#1E3A8A] hover:underline"
+                      >
+                        {formatPhoneNumber(r.phone)}
+                      </a>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-slate-700">
+                      {r.apartment
+                        ? `${(r.apartment.sectionKey ?? "").trim() ? `${r.apartment.sectionKey} · ` : ""}№${r.apartment.number}`
+                        : "—"}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5">
+                      {f ? (
+                        <Link
+                          href={contractHref(projectId, f.contractId)}
+                          className="font-bold text-[#1E3A8A] hover:underline"
+                        >
+                          {f.contractNumber}
+                        </Link>
+                      ) : (
+                        <span className="text-slate-300">—</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                      {!f ? (
+                        <span className="text-slate-300">—</span>
+                      ) : f.remainingUzs <= 0 ? (
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">
+                          Оплачено
+                        </span>
+                      ) : (
+                        <span className="font-semibold text-slate-700">{formatUzs(f.remainingUzs)}</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                      {f && f.debtUzs > 0 ? (
+                        <span className="font-bold text-red-600">{formatUzs(f.debtUzs)}</span>
+                      ) : (
+                        <span className="text-slate-300">—</span>
+                      )}
+                    </td>
+                    {showBalance && (
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right font-semibold text-amber-700">
+                        {balanceText(r.balance) || <span className="text-slate-300">—</span>}
+                      </td>
                     )}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <code className="rounded-lg bg-slate-100 px-2 py-1 text-xs font-black tracking-wider">
-                        {r.accessCode}
-                      </code>
+                    {showMonthly && (
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right text-slate-700">
+                        {r.monthlyDueUzs != null ? formatUzs(r.monthlyDueUzs) : "—"}
+                      </td>
+                    )}
+                    <td className="whitespace-nowrap px-4 py-2.5">
                       <button
                         type="button"
                         onClick={() => void copyCode(r.accessCode)}
-                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
                         title={t("copy")}
+                        aria-label={`${t("copy")}: ${r.accessCode}`}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 font-mono text-xs font-semibold text-slate-700 hover:bg-slate-200"
                       >
-                        <Copy className="h-4 w-4" />
+                        {r.accessCode}
+                        <Copy className="h-3.5 w-3.5 text-slate-400" />
                       </button>
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-slate-700">
-                    {r.monthlyDueUzs != null ? formatUzs(r.monthlyDueUzs) : "—"}
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="inline-flex flex-wrap items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setPayOpenId(r.id)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[10px] font-black uppercase tracking-widest text-emerald-900 hover:bg-emerald-100"
-                      >
-                        <CreditCard className="h-3 w-3" /> {t("payments")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditId(r.id)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-[10px] font-black uppercase tracking-widest text-slate-700 hover:bg-slate-50"
-                      >
-                        <Pencil className="h-3 w-3" /> {t("edit")}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() => void regenerate(r.id)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-[10px] font-black uppercase tracking-widest text-amber-900 hover:bg-amber-100 disabled:opacity-50"
-                      >
-                        <RefreshCw className="h-3 w-3" /> {t("regenerate")}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {filteredRows.length === 0 && (
-                <tr>
-                  <td
-                    colSpan={7}
-                    className="px-6 py-16 text-center text-slate-400 font-medium"
-                  >
-                    {rows.length === 0 ? t("empty") : "Ничего не найдено"}
-                  </td>
-                </tr>
-              )}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5">
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setPayOpenId(r.id)}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:border-[#1E3A8A] hover:text-[#1E3A8A]"
+                        >
+                          <CreditCard className="h-4 w-4" /> {t("payments")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditId(r.id)}
+                          title={t("edit")}
+                          aria-label={`${t("edit")}: ${r.name}`}
+                          className={iconBtnCls}
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => {
+                            // Старый код сразу перестаёт работать — спрашиваем
+                            if (confirm(t("regenerateConfirm", { name: r.name }))) void regenerate(r.id);
+                          }}
+                          title={t("regenerate")}
+                          aria-label={`${t("regenerate")}: ${r.name}`}
+                          className={iconBtnCls}
+                        >
+                          <RefreshCw className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
+        {filteredRows.length === 0 && (
+          <TableState icon={Users} text={rows.length === 0 ? t("empty") : "Ничего не найдено"} />
+        )}
+        <Pager page={page} total={filteredRows.length} limit={LIMIT} onPage={setPage} />
       </section>
+
+      {createOpen && (
+        <div className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("createTitle")}
+            className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl"
+          >
+            <div className="mb-5 flex items-center justify-between">
+              <h2 className="text-lg font-bold text-slate-900">{t("createTitle")}</h2>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                className="rounded-xl p-2 text-slate-400 hover:bg-slate-100"
+                aria-label={t("close")}
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            {error && (
+              <p className="mb-4 rounded-xl border border-red-100 bg-red-50 px-3 py-2 text-sm font-medium text-red-700">
+                {error}
+              </p>
+            )}
+            <form onSubmit={submitCreate} className="grid gap-4 sm:grid-cols-2">
+              <label className="space-y-1">
+                <span className="text-xs font-semibold text-slate-600">
+                  {t("name")}
+                </span>
+                <input
+                  className={inputClass}
+                  value={createName}
+                  onChange={(e) => setCreateName(e.target.value)}
+                  autoFocus
+                  required
+                  minLength={2}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-semibold text-slate-600">
+                  {t("phone")}
+                </span>
+                <input
+                  className={inputClass}
+                  value={createPhone}
+                  onChange={(e) => setCreatePhone(formatPhoneInput(e.target.value))}
+                  required
+                  placeholder="+998 __ ___ __ __"
+                  autoComplete="tel"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-semibold text-slate-600">
+                  {t("apartment")}
+                </span>
+                <select
+                  className={inputClass}
+                  value={createAptId}
+                  onChange={(e) => setCreateAptId(e.target.value)}
+                >
+                  <option value="">{t("apartmentOptional")}</option>
+                  {apartments.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {aptLabel(a)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-semibold text-slate-600">
+                  {t("totalPrice")}
+                </span>
+                <input
+                  className={inputClass}
+                  inputMode="numeric"
+                  value={createTotal}
+                  onChange={(e) =>
+                    setCreateTotal(formatMoneyInput(e.target.value))
+                  }
+                  placeholder="0"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-semibold text-slate-600">
+                  {t("monthlyDue")}
+                </span>
+                <input
+                  className={inputClass}
+                  inputMode="numeric"
+                  value={createMonthly}
+                  onChange={(e) =>
+                    setCreateMonthly(formatMoneyInput(e.target.value))
+                  }
+                  placeholder="0"
+                />
+              </label>
+              <label className="space-y-1 sm:col-span-2">
+                <span className="text-xs font-semibold text-slate-600">
+                  {t("notes")}
+                </span>
+                <input
+                  className={inputClass}
+                  value={createNotes}
+                  onChange={(e) => setCreateNotes(e.target.value)}
+                />
+              </label>
+              <div className="flex justify-end gap-2 sm:col-span-2">
+                <button type="button" onClick={() => setCreateOpen(false)} className={btnCls}>
+                  {t("cancel")}
+                </button>
+                <button type="submit" disabled={saving} className={btnPrimaryCls}>
+                  {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  {t("createBtn")}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {payOpenId != null && (
         <div className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
@@ -910,10 +963,7 @@ export default function ProjectCustomersPage() {
               </h3>
               <button
                 type="button"
-                onClick={() => {
-                  setPayOpenId(null);
-                  setPayDetail(null);
-                }}
+                onClick={() => setPayOpenId(null)}
                 className="rounded-xl p-2 text-slate-400 hover:bg-slate-100"
                 aria-label={t("close")}
               >

@@ -14,7 +14,13 @@
       "floors": "Qavatlar",
       "subscriptions": "Tariflar",
       "profile": "Profil",
-      "onboarding": "O'qitish"
+      "onboarding": "O'qitish",
+      "cabinet": "Quruvchi kabineti",
+      "groups": {
+        "sales": "Sotuv",
+        "object": "Obyekt",
+        "account": "Hisob"
+      }
     },
     "auth": {
       "loginTitle": "Kabinetga kirish",
@@ -143,6 +149,7 @@
       "back": "Loyihalarga",
       "blockTitle": "{code} bloki",
       "blockDefault": "Blok kodi yo'q",
+      "freeOf": "bo‘sh: {free} / {total}",
       "blockShort": "{code} bloki",
       "legend": {
         "free": "Bo'sh",
@@ -205,7 +212,9 @@
         "floorFrom": "Qavat dan",
         "floorTo": "gacha",
         "reset": "Tozalash",
-        "matrixHint": "Qatorlar — qavatlar, ustunlar — bloklar (kirish eshigi | bilan)",
+        "from": "dan",
+        "to": "gacha",
+        "roomsAny": "Xonalar: har qanday",
         "noMatch": "Filtr bo‘yicha kvartira yo‘q — filtrlarni o‘zgartiring yoki tozalang."
       },
       "floorLabel": "Qavat",
@@ -265,6 +274,7 @@
       "copied": "Nusxa olindi",
       "copyFail": "Nusxa xato",
       "regenerate": "Yangi kod",
+      "regenerateConfirm": "«{name}» uchun yangi kod berilsinmi? Eski kod darhol ishlamay qoladi.",
       "regenerated": "Kod yangilandi",
       "regenerateError": "Kod yangilanmadi",
       "edit": "Tahrirlash",

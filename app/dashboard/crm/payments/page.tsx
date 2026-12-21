@@ -16,18 +16,24 @@ import {
 import { formatMoney } from "@/lib/currency";
 import { formatPhoneNumber } from "@/lib/format";
 import {
+  DateRange,
   NoCrmProjects,
   OPS_FORMS,
+  PageHeader,
   Pager,
   ProjectSelect,
   SearchBox,
   SummaryCard,
+  TableState,
   bothCurrencies,
+  btnCls,
+  cardCls,
   contractHref,
   fmtDate,
   fmtNum,
   inputCls,
   plural,
+  theadCls,
   useCrmProjects,
   useCrmQuery,
 } from "@/components/crm/crm-shared";
@@ -123,31 +129,28 @@ export default function CrmPaymentsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900">Платежи</h1>
-          <p className="mt-0.5 text-sm text-slate-500">
+      <PageHeader
+        title="Платежи"
+        sub={
+          <>
             Все проекты{allowed ? ` (${allowed.length})` : ""}
             {data ? ` · ${plural(data.total, OPS_FORMS)}` : ""}
-          </p>
-        </div>
-        <button
-          onClick={() => void exportXlsx()}
-          disabled={exporting || !data?.total}
-          className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
-        >
+          </>
+        }
+      >
+        <button onClick={() => void exportXlsx()} disabled={exporting || !data?.total} className={btnCls}>
           {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
           Excel
         </button>
-      </div>
+      </PageHeader>
 
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-6">
-        <div className="col-span-2">
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4 2xl:grid-cols-6">
+        <div className="col-span-2 lg:col-span-4 2xl:col-span-2 [&>div]:h-full">
           <SummaryCard
             label="Поступило в кассы"
             value={`${fmtNum(s?.receivedUzs)} сум`}
             sub={s ? `по валютам: ${bothCurrencies(s.receivedByCurrency)}` : undefined}
-            tone="text-emerald-600"
+            tone="text-emerald-700"
           />
         </div>
         {(["CASH", "TERMINAL", "P2P", "BANK"] as const).map((m) => (
@@ -160,17 +163,12 @@ export default function CrmPaymentsPage() {
         ))}
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 rounded-[1.5rem] border border-slate-100 bg-white p-4 shadow-sm">
+      <div className={`${cardCls} flex flex-wrap items-center gap-3 p-3`}>
         <SearchBox onSearch={set(setSearch)} placeholder="Клиент, телефон, № договора, комментарий…" />
         {allowed && allowed.length > 1 && (
           <ProjectSelect projects={allowed} value={projectId} onChange={set(setProjectId)} />
         )}
-        <label className="flex items-center gap-1.5 text-xs font-bold text-slate-500">
-          с
-          <input type="date" value={from} onChange={(e) => set(setFrom)(e.target.value)} className={inputCls} />
-          по
-          <input type="date" value={to} onChange={(e) => set(setTo)(e.target.value)} className={inputCls} />
-        </label>
+        <DateRange from={from} to={to} onFrom={set(setFrom)} onTo={set(setTo)} />
         <select
           value={method}
           onChange={(e) => set(setMethod)(e.target.value as PaymentChannel | "")}
@@ -209,86 +207,84 @@ export default function CrmPaymentsPage() {
         </div>
       )}
 
-      <div className="relative overflow-hidden rounded-[2rem] border border-slate-100 bg-white shadow-sm">
+      <div className={`${cardCls} relative overflow-hidden`}>
         {loading && data && (
-          <div className="absolute right-4 top-3 z-10">
-            <Loader2 className="h-4 w-4 animate-spin text-slate-400" />
-          </div>
+          <Loader2 className="absolute right-4 top-3 z-10 h-4 w-4 animate-spin text-slate-400" />
         )}
         {!data ? (
-          <div className="flex h-40 items-center justify-center text-sm font-bold text-slate-400">
-            Загрузка…
-          </div>
+          <TableState text="Загрузка…" />
         ) : data.items.length === 0 ? (
-          <div className="flex h-40 flex-col items-center justify-center gap-2 text-slate-400">
-            <Wallet className="h-8 w-8" />
-            <p className="text-sm font-bold">Платежей за этот период нет</p>
-          </div>
+          <TableState icon={Wallet} text="Платежей за этот период нет" />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="border-b border-slate-100 bg-slate-50 text-left text-[10px] font-black uppercase tracking-widest text-slate-400">
+              <thead className={theadCls}>
                 <tr>
-                  <th className="px-4 py-3.5">Дата</th>
-                  <th className="px-4 py-3.5">Клиент</th>
-                  <th className="px-4 py-3.5">Договор</th>
-                  <th className="px-4 py-3.5">Операция</th>
-                  <th className="px-4 py-3.5 text-right">Сумма</th>
-                  <th className="px-4 py-3.5">Касса</th>
-                  <th className="px-4 py-3.5">Комментарий</th>
+                  <th className="px-4 py-3">Дата</th>
+                  <th className="px-4 py-3">Клиент</th>
+                  <th className="px-4 py-3">Договор</th>
+                  <th className="px-4 py-3">Операция</th>
+                  <th className="px-4 py-3 text-right">Сумма</th>
+                  <th className="px-4 py-3">Касса</th>
+                  <th className="px-4 py-3">Комментарий</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-50">
+              <tbody className="divide-y divide-slate-100">
                 {data.items.map((p) => {
                   const kind = kindOf(p);
                   return (
-                    <tr key={p.id} className="hover:bg-slate-50/60">
-                      <td className="whitespace-nowrap px-4 py-3 text-slate-500">{fmtDate(p.paidAt)}</td>
-                      <td className="px-4 py-3">
-                        <p className="max-w-[180px] truncate font-bold text-slate-900">{p.customer.name}</p>
-                        <p className="text-xs text-slate-400">
+                    <tr key={p.id} className="transition-colors hover:bg-slate-50">
+                      <td className="whitespace-nowrap px-4 py-2.5 text-slate-500">{fmtDate(p.paidAt)}</td>
+                      <td className="px-4 py-2.5">
+                        <p
+                          className="max-w-[190px] truncate font-semibold text-slate-900 min-[1700px]:max-w-[320px]"
+                          title={p.customer.name}
+                        >
+                          {p.customer.name}
+                        </p>
+                        <p className="whitespace-nowrap text-xs text-slate-500">
                           {formatPhoneNumber(p.customer.phone)} · {p.project.name}
                         </p>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="whitespace-nowrap px-4 py-2.5">
                         {p.contract ? (
                           <Link
                             href={contractHref(p.project.id, p.contract.id)}
-                            className="font-black text-[#1E3A8A] hover:underline"
+                            className="font-bold text-[#1E3A8A] hover:underline"
                           >
-                            №{p.contract.number}
+                            {p.contract.number}
                           </Link>
                         ) : (
                           <span className="text-slate-300">—</span>
                         )}
                       </td>
-                      <td className={`px-4 py-3 text-xs font-bold ${kind.tone}`}>{kind.text}</td>
+                      <td className={`px-4 py-2.5 font-medium ${kind.tone}`}>{kind.text}</td>
                       <td
-                        className={`whitespace-nowrap px-4 py-3 text-right font-black ${p.amount < 0 ? "text-red-600" : p.method === "BALANCE" ? "text-slate-400" : "text-emerald-600"}`}
+                        className={`whitespace-nowrap px-4 py-2.5 text-right font-semibold ${p.amount < 0 ? "text-red-600" : p.method === "BALANCE" ? "text-slate-400" : "text-emerald-700"}`}
                       >
                         {p.amount < 0 ? "−" : "+"}
                         {formatMoney(Math.abs(p.amount), p.currency)}
                         {p.currency === "USD" && (
-                          <span className="block text-[11px] font-medium text-slate-400">
+                          <span className="block text-xs font-normal text-slate-500">
                             ≈ {fmtNum(Math.abs(p.amountUzs))} сум
                           </span>
                         )}
                         {p.contract && p.contract.currency !== p.currency && p.contractAmount !== 0 && (
-                          <span className="block text-[11px] font-medium text-slate-400">
+                          <span className="block text-xs font-normal text-slate-500">
                             = {formatMoney(Math.abs(p.contractAmount), p.contract.currency)} по договору
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-4 py-2.5">
                         <span
-                          className={`rounded-lg px-2 py-1 text-[10px] font-black text-white ${PAY_METHOD_STYLE[p.method] ?? "bg-slate-400"}`}
+                          className={`whitespace-nowrap rounded-lg px-2 py-1 text-xs font-semibold text-white ${PAY_METHOD_STYLE[p.method] ?? "bg-slate-400"}`}
                         >
                           {p.amount < 0 && p.method === "BALANCE"
                             ? "На баланс"
                             : (PAY_METHOD_LABEL[p.method] ?? p.method)}
                         </span>
                       </td>
-                      <td className="max-w-[220px] truncate px-4 py-3 text-xs text-slate-500">
+                      <td className="max-w-[220px] truncate px-4 py-2.5 text-xs text-slate-500">
                         {p.comment ?? ""}
                       </td>
                     </tr>
