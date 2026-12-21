@@ -324,6 +324,16 @@ export function NoCrmProjects({ what }: { what: string }) {
   );
 }
 
+/** Цвет метки «N дн. просрочки»: чем давнее, тем заметнее. */
+export const daysTone = (d: number) =>
+  d > 90
+    ? "bg-red-600 text-white"
+    : d > 60
+      ? "bg-red-100 text-red-700"
+      : d > 30
+        ? "bg-orange-100 text-orange-700"
+        : "bg-amber-100 text-amber-700";
+
 /** Ссылка на карточку договора внутри проекта. */
 export const contractHref = (projectId: number, contractId: number) =>
   `/dashboard/projects/${projectId}/contracts/${contractId}`;

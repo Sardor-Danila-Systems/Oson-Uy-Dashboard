@@ -75,6 +75,33 @@
         "RESERVED": "BRON",
         "SOLD": "SOTILDI",
         "CANCELED": "BEKOR"
+      },
+      "crm": {
+        "received": "Tushum, {month}",
+        "sales": "Sotuvlar, {month}",
+        "was": "{date} holatiga: {sum}",
+        "overdue": "Muddati o'tgan",
+        "remaining": "Olinishi kerak",
+        "contracts": "{n} ta shartnoma",
+        "byMonth": "Oylar bo'yicha tushum",
+        "byMonthHint": "So'mda, balansdan to'lovlarsiz",
+        "upTo": "{day}-kungacha",
+        "ops": "{n} ta operatsiya",
+        "allPayments": "Barcha to'lovlar",
+        "topDebts": "Eng katta qarzlar",
+        "allDebts": "Barcha qarzdorlar",
+        "noDebts": "Muddati o'tgan to'lov yo'q",
+        "days": "{n} kun",
+        "projectLinks": {
+          "chessboard": "Shaxmatka",
+          "customers": "Mijozlar",
+          "contracts": "Shartnomalar",
+          "reports": "Hisobotlar"
+        },
+        "leadsSub": "Jami {total}, yangi {fresh}, ishlov berilgan {done}%",
+        "ratingSub": "reyting {rating}",
+        "loadError": "Sotuvlarni yuklab bo'lmadi",
+        "leadsError": "Arizalarni yuklab bo'lmadi"
       }
     },
     "progress": {

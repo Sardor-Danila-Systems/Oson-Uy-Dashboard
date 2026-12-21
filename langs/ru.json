@@ -43,7 +43,7 @@
       "title": "Oson Uy Dashboard"
     },
     "overview": {
-      "title": "Обзор кабинета",
+      "title": "Обзор",
       "welcome": "Добро пожаловать! Вот краткая статистика вашей деятельности.",
       "totalLeads": "Всего заявок",
       "projects": "Проекты",
@@ -75,6 +75,33 @@
         "RESERVED": "БРОНЬ",
         "SOLD": "ПРОДАНО",
         "CANCELED": "ОТМЕНА"
+      },
+      "crm": {
+        "received": "Поступило за {month}",
+        "sales": "Продажи за {month}",
+        "was": "К {date} было {sum}",
+        "overdue": "Просрочено",
+        "remaining": "Осталось получить",
+        "contracts": "{n, plural, one {# договор} few {# договора} other {# договоров}}",
+        "byMonth": "Поступления по месяцам",
+        "byMonthHint": "В сумах, без оплат с баланса",
+        "upTo": "по {day}-е",
+        "ops": "{n, plural, one {# операция} few {# операции} other {# операций}}",
+        "allPayments": "Все платежи",
+        "topDebts": "Самые крупные долги",
+        "allDebts": "Все должники",
+        "noDebts": "Просрочек нет",
+        "days": "{n} дн.",
+        "projectLinks": {
+          "chessboard": "Шахматка",
+          "customers": "Клиенты",
+          "contracts": "Договоры",
+          "reports": "Отчёты"
+        },
+        "leadsSub": "Всего {total}, новых {fresh}, обработано {done}%",
+        "ratingSub": "рейтинг {rating}",
+        "loadError": "Не удалось загрузить продажи",
+        "leadsError": "Не удалось загрузить заявки"
       }
     },
     "progress": {

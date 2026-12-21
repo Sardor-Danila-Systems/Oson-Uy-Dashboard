@@ -1,30 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { apiFetch, ApiAuthError, clearSession } from "@/lib/api";
-import { 
-  Users, 
-  Building2, 
-  Star, 
-  TrendingUp, 
-  ArrowUpRight, 
-  Clock,
-  CheckCircle2,
-  PhoneCall
-} from "lucide-react";
 import Link from "next/link";
-import { useTranslations, useLocale } from "next-intl";
-import { formatPhoneNumber } from "@/lib/format";
+import { ArrowUpRight, Building2, Star, TrendingUp, Users, type LucideIcon } from "lucide-react";
+import { useLocale, useTranslations } from "next-intl";
+import { apiFetch, ApiAuthError, clearSession } from "@/lib/api";
+import { formatDateWords, formatPhoneNumber, todayIso } from "@/lib/format";
+import { PageHeader, TableState, cardCls, fmtDate, useCrmProjects } from "@/components/crm/crm-shared";
+import { HomeCard, SalesOverview } from "@/components/home/SalesOverview";
 
-type DashboardStats = {
-  totalLeads: number;
-  newLeads: number;
-  totalProjects: number;
-  avgRating: number | null;
-  totalFeedbacks: number;
-};
-
-type RecentLead = {
+type Lead = {
   id: number;
   name: string;
   phone: string;
@@ -33,51 +18,48 @@ type RecentLead = {
   project: { name: string } | null;
 };
 
+type HomeData = {
+  leads: Lead[];
+  projectsCount: number;
+  avgRating: number | null;
+  totalFeedbacks: number;
+};
+
+const LEAD_TONE: Record<string, string> = {
+  NEW: "bg-orange-100 text-orange-700",
+  CANCELED: "bg-slate-100 text-slate-600",
+};
+
 export default function DashboardOverview() {
   const t = useTranslations("Dashboard.overview");
   const locale = useLocale();
-  const [stats, setStats] = useState<DashboardStats | null>(null);
-  const [recentLeads, setRecentLeads] = useState<RecentLead[]>([]);
-  const [loading, setLoading] = useState(true);
+  const crmProjects = useCrmProjects();
+  const [data, setData] = useState<HomeData | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const loadDashboardData = async () => {
-      try {
-        setLoading(true);
-        const leads = await apiFetch<any[]>("/leads");
-        const feedbacks = await apiFetch<any>("/leads/feedback/summary");
-        const projects = await apiFetch<any[]>("/projects/mine");
-
-        // /leads и /projects/mine уже возвращают данные по проектам пользователя (owner+member)
-        // (владелец + участник) — доп. фильтр по владельцу убран, чтобы сотрудники
-        // видели назначенные объекты и заявки.
-        const devLeads = Array.isArray(leads) ? leads : [];
-        const devProjects = Array.isArray(projects) ? projects : [];
-
-        setStats({
-          totalLeads: devLeads.length,
-          newLeads: devLeads.filter(l => l.status === "NEW").length,
-          totalProjects: devProjects.length,
-          avgRating: feedbacks.avgRating,
-          totalFeedbacks: feedbacks.totalFeedbacks
-        });
-
-        setRecentLeads(devLeads.slice(0, 5));
-      } catch (err) {
-        if (err instanceof ApiAuthError) {
-          clearSession();
-        }
+    // /leads и /projects/mine возвращают данные по проектам пользователя
+    // (владелец + участник), поэтому сотрудники видят назначенные объекты.
+    Promise.all([
+      apiFetch<Lead[]>("/leads"),
+      apiFetch<{ avgRating: number | null; totalFeedbacks: number }>("/leads/feedback/summary"),
+      apiFetch<unknown[]>("/projects/mine"),
+    ]).then(
+      ([leads, feedback, projects]) =>
+        setData({
+          leads: Array.isArray(leads) ? leads : [],
+          projectsCount: Array.isArray(projects) ? projects.length : 0,
+          avgRating: feedback.avgRating,
+          totalFeedbacks: feedback.totalFeedbacks,
+        }),
+      (err: unknown) => {
+        if (err instanceof ApiAuthError) clearSession();
         setError(err instanceof Error ? err.message : "Error loading data");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    void loadDashboardData();
+      },
+    );
   }, []);
 
-  if (loading) {
+  if (!crmProjects) {
     return (
       <div className="flex h-[60vh] items-center justify-center">
         <div className="h-12 w-12 animate-spin rounded-full border-4 border-[#1E3A8A] border-t-transparent"></div>
@@ -85,201 +67,161 @@ export default function DashboardOverview() {
     );
   }
 
-  return (
-    <div className="space-y-8 animate-in fade-in duration-500">
-      <div className="flex flex-col gap-2">
-        <h1 className="text-3xl font-black text-[#1E3A8A] tracking-tight">{t("title")}</h1>
-        <p className="text-slate-500 font-medium">{t("welcome")}</p>
-      </div>
+  const leads = data?.leads ?? [];
+  const fresh = leads.filter((l) => l.status === "NEW").length;
+  const done = leads.length ? Math.round(((leads.length - fresh) / leads.length) * 100) : 0;
+  const rating = data?.avgRating ? data.avgRating.toFixed(1) : null;
 
-      <div className="grid gap-6 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard 
-          title={t("totalLeads")} 
-          value={stats?.totalLeads ?? 0} 
-          icon={<Users className="h-6 w-6 text-blue-600" />}
-          trend={stats?.newLeads ? `+${stats.newLeads}` : t("active")}
-          color="bg-blue-50"
-        />
-        <StatCard 
-          title={t("projects")} 
-          value={stats?.totalProjects ?? 0} 
-          icon={<Building2 className="h-6 w-6 text-orange-600" />}
-          trend={t("inCatalog")}
-          color="bg-orange-50"
-        />
-        <StatCard 
-          title={t("avgRating")} 
-          value={stats?.avgRating ? stats.avgRating.toFixed(1) : "—"} 
-          icon={<Star className="h-6 w-6 text-yellow-500" />}
-          trend={`${stats?.totalFeedbacks ?? 0} ${t("reviews")}`}
-          color="bg-yellow-50"
-        />
-        <StatCard 
-          title={t("conversion")} 
-          value={stats?.totalLeads ? Math.round(( (stats.totalLeads - stats.newLeads) / stats.totalLeads) * 100) + "%" : "0%"} 
-          icon={<TrendingUp className="h-6 w-6 text-emerald-600" />}
-          trend={t("processed")}
-          color="bg-emerald-50"
-        />
-      </div>
-
-      <div className="grid gap-8 lg:grid-cols-3">
-        <div className="lg:col-span-2 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-              <Clock className="h-5 w-5 text-slate-400" />
-              {t("recentLeads")}
-            </h2>
-            <Link href="/dashboard/leads" className="text-sm font-bold text-blue-600 hover:underline flex items-center gap-1">
-              {t("allLeads")} <ArrowUpRight className="h-4 w-4" />
-            </Link>
-          </div>
-          <div className="md:hidden space-y-3">
-            {recentLeads.map((lead) => (
-              <div
-                key={lead.id}
-                className="rounded-3xl border border-slate-100 bg-white p-4 shadow-sm"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="font-bold text-slate-900">{lead.name}</p>
-                    <p className="mt-0.5 text-xs font-medium text-slate-500">
-                      {formatPhoneNumber(lead.phone)}
-                    </p>
-                  </div>
-                  <span
-                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[10px] font-black uppercase ${
-                      lead.status === "NEW"
-                        ? "bg-orange-100 text-orange-700"
-                        : "bg-emerald-100 text-emerald-700"
-                    }`}
+  const recentLeads = (
+    <HomeCard
+      title={t("recentLeads")}
+      sub={
+        data &&
+        t("crm.leadsSub", { total: leads.length, fresh, done }) +
+          (rating ? `, ${t("crm.ratingSub", { rating })}` : "")
+      }
+      link={{ href: "/dashboard/leads", text: t("allLeads") }}
+    >
+      {leads.length === 0 ? (
+        <TableState text={data ? t("noLeads") : error ? t("crm.leadsError") : "…"} />
+      ) : (
+        <ul className="divide-y divide-slate-100">
+          {leads.slice(0, 5).map((lead) => (
+            <li key={lead.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
+              <div className="min-w-0">
+                <p className="truncate font-semibold text-slate-900">{lead.name}</p>
+                <p className="flex flex-wrap gap-x-2 text-xs text-slate-500">
+                  <a
+                    href={`tel:+${lead.phone.replace(/\D/g, "")}`}
+                    className="whitespace-nowrap hover:text-[#1E3A8A] hover:underline"
                   >
-                    {lead.status === "NEW" ? (
-                      <PhoneCall className="h-3 w-3" />
-                    ) : (
-                      <CheckCircle2 className="h-3 w-3" />
-                    )}
-                    {t(`statusLabel.${lead.status}`)}
-                  </span>
-                </div>
-                <p className="mt-2 text-sm font-medium text-slate-700">
-                  {lead.project?.name ?? "—"}
-                </p>
-                <p className="mt-1 text-xs font-medium text-slate-500">
-                  {new Date(lead.createdAt).toLocaleDateString(
-                    locale === "ru" ? "ru-RU" : "uz-UZ",
-                  )}
+                    {formatPhoneNumber(lead.phone)}
+                  </a>
+                  {lead.project && <span>{lead.project.name}</span>}
                 </p>
               </div>
-            ))}
-            {recentLeads.length === 0 && (
-              <div className="rounded-3xl border border-slate-100 bg-white py-10 text-center text-sm text-slate-400">
-                {t("noLeads")}
+              <div className="shrink-0 text-right">
+                <span
+                  className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold lowercase first-letter:uppercase ${
+                    LEAD_TONE[lead.status] ?? "bg-emerald-100 text-emerald-700"
+                  }`}
+                >
+                  {t(`statusLabel.${lead.status}`)}
+                </span>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {fmtDate(lead.createdAt)}
+                </p>
               </div>
-            )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </HomeCard>
+  );
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={t("title")}
+        sub={
+          crmProjects.length > 0
+            ? formatDateWords(todayIso(), "weekday", locale)
+            : t("welcome")
+        }
+      />
+
+      {error && (
+        <div className="rounded-2xl border border-red-100 bg-red-50 px-4 py-3 text-sm font-bold text-red-700">
+          {t("crm.leadsError")}: {error}
+        </div>
+      )}
+
+      {crmProjects.length > 0 ? (
+        <SalesOverview projects={crmProjects}>{recentLeads}</SalesOverview>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            <StatCard
+              title={t("totalLeads")}
+              value={data ? leads.length : "…"}
+              icon={Users}
+              note={fresh ? `+${fresh}` : t("active")}
+              color="bg-blue-50 text-blue-600"
+            />
+            <StatCard
+              title={t("projects")}
+              value={data?.projectsCount ?? "…"}
+              icon={Building2}
+              note={t("inCatalog")}
+              color="bg-orange-50 text-orange-600"
+            />
+            <StatCard
+              title={t("avgRating")}
+              value={rating ?? "—"}
+              icon={Star}
+              note={`${data?.totalFeedbacks ?? 0} ${t("reviews")}`}
+              color="bg-yellow-50 text-yellow-500"
+            />
+            <StatCard
+              title={t("conversion")}
+              value={`${done}%`}
+              icon={TrendingUp}
+              note={t("processed")}
+              color="bg-emerald-50 text-emerald-600"
+            />
           </div>
 
-          <div className="hidden overflow-hidden rounded-3xl border border-slate-100 bg-white shadow-sm md:block">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50 text-slate-500 uppercase text-[10px] font-black tracking-widest">
-                  <tr>
-                    <th className="px-6 py-4">{t("client")}</th>
-                    <th className="px-6 py-4">{t("project")}</th>
-                    <th className="px-6 py-4">{t("status")}</th>
-                    <th className="px-6 py-4">{t("date")}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-50">
-                  {recentLeads.map((lead) => (
-                    <tr key={lead.id} className="hover:bg-slate-50/50 transition-colors">
-                      <td className="px-6 py-4">
-                        <div className="font-bold text-slate-900">{lead.name}</div>
-                        <div className="text-xs text-slate-500 font-medium">{formatPhoneNumber(lead.phone)}</div>
-                      </td>
-                      <td className="px-6 py-4 font-medium text-slate-700">{lead.project?.name ?? "—"}</td>
-                      <td className="px-6 py-4">
-                        <span className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[10px] font-black uppercase ${
-                          lead.status === "NEW" 
-                            ? "bg-orange-100 text-orange-700" 
-                            : "bg-emerald-100 text-emerald-700"
-                        }`}>
-                          {lead.status === "NEW" ? <PhoneCall className="h-3 w-3" /> : <CheckCircle2 className="h-3 w-3" />}
-                          {t(`statusLabel.${lead.status}`)}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4 text-slate-500 font-medium">
-                        {new Date(lead.createdAt).toLocaleDateString(locale === "ru" ? 'ru-RU' : 'uz-UZ')}
-                      </td>
-                    </tr>
-                  ))}
-                  {recentLeads.length === 0 && (
-                    <tr>
-                      <td colSpan={4} className="px-6 py-10 text-center text-slate-400 font-medium">
-                        {t("noLeads")}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+          <div className="grid gap-6 lg:grid-cols-2">
+            {recentLeads}
+            <HomeCard title={t("quickActions")}>
+              <div className="divide-y divide-slate-100">
+                <QuickAction title={t("addProject")} desc={t("addProjectDesc")} href="/dashboard/projects" />
+                <QuickAction title={t("manageFloors")} desc={t("manageFloorsDesc")} href="/dashboard/floors" />
+                <QuickAction title={t("setupProfile")} desc={t("setupProfileDesc")} href="/dashboard/profile" />
+              </div>
+            </HomeCard>
           </div>
-        </div>
-
-        <div className="space-y-4">
-          <h2 className="text-xl font-bold text-slate-900">{t("quickActions")}</h2>
-          <div className="grid gap-4">
-            <QuickActionCard 
-              title={t("addProject")} 
-              desc={t("addProjectDesc")} 
-              href="/dashboard/projects"
-              color="bg-blue-600"
-              btnText={t("goTo")}
-            />
-            <QuickActionCard 
-              title={t("manageFloors")} 
-              desc={t("manageFloorsDesc")} 
-              href="/dashboard/floors"
-              color="bg-orange-500"
-              btnText={t("goTo")}
-            />
-            <QuickActionCard 
-              title={t("setupProfile")} 
-              desc={t("setupProfileDesc")} 
-              href="/dashboard/profile"
-              color="bg-emerald-600"
-              btnText={t("goTo")}
-            />
-          </div>
-        </div>
-      </div>
+        </>
+      )}
     </div>
   );
 }
 
-function StatCard({ title, value, icon, trend, color }: any) {
+function StatCard({
+  title,
+  value,
+  icon: Icon,
+  note,
+  color,
+}: {
+  title: string;
+  value: string | number;
+  icon: LucideIcon;
+  note: string;
+  color: string;
+}) {
   return (
-    <div className="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm hover:shadow-md transition-shadow">
-      <div className="flex items-center justify-between mb-4">
-        <div className={`p-3 rounded-2xl ${color}`}>{icon}</div>
-        <span className="text-[10px] font-black uppercase text-slate-400 tracking-widest">{trend}</span>
+    <div className={`${cardCls} p-4`}>
+      <div className="flex items-center justify-between gap-2">
+        <span className={`rounded-xl p-2 ${color}`}>
+          <Icon className="h-5 w-5" />
+        </span>
+        <span className="text-xs font-medium text-slate-500">{note}</span>
       </div>
-      <div className="space-y-1">
-        <p className="text-3xl font-black text-slate-900">{value}</p>
-        <p className="text-sm font-bold text-slate-500 uppercase tracking-tight">{title}</p>
-      </div>
+      <p className="mt-3 text-2xl font-extrabold text-slate-900">{value}</p>
+      <p className="text-sm font-medium text-slate-500">{title}</p>
     </div>
   );
 }
 
-function QuickActionCard({ title, desc, href, btnText }: any) {
+function QuickAction({ title, desc, href }: { title: string; desc: string; href: string }) {
   return (
-    <Link href={href} className="group block rounded-3xl border border-slate-100 bg-white p-6 shadow-sm hover:border-transparent hover:shadow-xl transition-all">
-      <h3 className={`text-lg font-bold group-hover:text-blue-600 transition-colors`}>{title}</h3>
-      <p className="text-sm text-slate-500 font-medium mt-1">{desc}</p>
-      <div className="mt-4 flex items-center text-xs font-black uppercase tracking-widest text-slate-400 group-hover:text-blue-600 transition-colors">
-        {btnText} <ArrowUpRight className="ml-1 h-3 w-3" />
+    <Link href={href} className="group flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50">
+      <div>
+        <p className="font-semibold text-slate-900 group-hover:text-[#1E3A8A]">{title}</p>
+        <p className="text-sm text-slate-500">{desc}</p>
       </div>
+      <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-[#1E3A8A]" />
     </Link>
   );
 }

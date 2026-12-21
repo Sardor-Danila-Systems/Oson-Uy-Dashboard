@@ -25,6 +25,7 @@ import {
   btnCls,
   cardCls,
   contractHref,
+  daysTone,
   fmtDate,
   fmtNum,
   inputCls,
@@ -45,15 +46,6 @@ const BUCKETS = [
   { key: "d90", label: "61–90 дней", min: 61, tone: "text-red-600" },
   { key: "d90p", label: "Больше 90 дней", min: 91, tone: "text-red-700" },
 ] as const;
-
-const daysTone = (d: number) =>
-  d > 90
-    ? "bg-red-600 text-white"
-    : d > 60
-      ? "bg-red-100 text-red-700"
-      : d > 30
-        ? "bg-orange-100 text-orange-700"
-        : "bg-amber-100 text-amber-700";
 
 export default function CrmDebtorsPage() {
   const projects = useCrmProjects();
