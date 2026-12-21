@@ -25,7 +25,7 @@ import {
   parseAmountInput,
   parseMoneyInput,
 } from "@/lib/currency";
-import { formatPhoneInput, formatPhoneNumber, phoneDigitsOnly } from "@/lib/format";
+import { formatPhoneInput, formatPhoneNumber, phoneDigitsOnly, todayIso } from "@/lib/format";
 import { hasUltimateWorkspaceAccess } from "@/lib/subscription-access";
 import {
   contractsApi,
@@ -113,6 +113,21 @@ type CustomerPayment = {
   type: string;
 };
 
+/** Договор клиента в окне «Оплаты». */
+type PayContract = {
+  id: number;
+  number: string;
+  remainingUzs?: string | number;
+  overdueUzs?: string | number;
+};
+
+/** «AVE-12 (4-Blok) · просрочено 32 500 000 сум» — чтобы не перепутать договоры. */
+function payContractLabel(c: PayContract): string {
+  if (Number(c.overdueUzs) > 0) return `№${c.number} · просрочено ${formatUzs(Number(c.overdueUzs))}`;
+  if (Number(c.remainingUzs) > 0) return `№${c.number} · остаток ${formatUzs(Number(c.remainingUzs))}`;
+  return `№${c.number} · оплачен`;
+}
+
 const LIMIT = 50;
 
 const iconBtnCls =
@@ -189,10 +204,12 @@ export default function ProjectCustomersPage() {
     const q = searchText.trim().toLowerCase();
     const digits = q.replace(/\D/g, "");
     return rows.filter((r) => {
+      const f = r.finance;
       if (q) {
         const matchName = r.name.toLowerCase().includes(q);
-        // Поиск по цифрам: основной и доп. телефоны, паспорт, ПИНФЛ, ИНН
-        const matchPhone = digits
+        // Поиск по цифрам: основной и доп. телефоны, паспорт, ПИНФЛ, ИНН.
+        // Если в запросе есть буквы («AVE-39»), это не телефон.
+        const matchPhone = digits && !/\p{L}/u.test(q)
           ? [
               r.phone,
               ...(r.extraPhones ?? []),
@@ -204,9 +221,9 @@ export default function ProjectCustomersPage() {
         const matchApt = r.apartment
           ? String(r.apartment.number).toLowerCase().includes(q)
           : false;
-        if (!matchName && !matchPhone && !matchApt) return false;
+        const matchContract = !!f?.contractNumber?.toLowerCase().includes(q);
+        if (!matchName && !matchPhone && !matchApt && !matchContract) return false;
       }
-      const f = r.finance;
       if (filterMode === "debtors") return !!f && f.debtUzs > 0;
       if (filterMode === "paid") return !!f && f.remainingUzs <= 0;
       if (filterMode === "installment")
@@ -226,16 +243,20 @@ export default function ProjectCustomersPage() {
   const [editNotes, setEditNotes] = useState("");
   const [editProfile, setEditProfile] = useState<ProfileDraft>(emptyProfileDraft);
 
-  const [payOpenId, setPayOpenId] = useState<number | null>(null);
+  /** Клиент, чьё окно «Оплаты» открыто. */
+  const [payRow, setPayRow] = useState<CustomerRow | null>(null);
+  const payOpenId = payRow?.id ?? null;
   const [payDetail, setPayDetail] = useState<CustomerDetail | null>(null);
   const [payLoading, setPayLoading] = useState(false);
   const [payAmount, setPayAmount] = useState("");
   const [payDate, setPayDate] = useState(() =>
-    new Date().toISOString().slice(0, 10),
+    todayIso(),
   );
   const [payComment, setPayComment] = useState("");
+  /** Договор, в который пойдёт оплата, и все действующие договоры клиента. */
   const [payContractId, setPayContractId] = useState<number | null>(null);
-  const [payContractNumber, setPayContractNumber] = useState<string | null>(null);
+  const [payContracts, setPayContracts] = useState<PayContract[]>([]);
+  const payContract = payContracts.find((c) => c.id === payContractId);
   const [payMethod, setPayMethod] = useState<PayMethod>("CASH");
 
   // ── Баланс клиента ──
@@ -246,7 +267,7 @@ export default function ProjectCustomersPage() {
   const [topUpRate, setTopUpRate] = useState("");
   const [topUpMethod, setTopUpMethod] = useState<PayMethod>("CASH");
   const [topUpDate, setTopUpDate] = useState(() =>
-    new Date().toISOString().slice(0, 10),
+    todayIso(),
   );
   const [topUpComment, setTopUpComment] = useState("");
   const [topUpError, setTopUpError] = useState<string | null>(null);
@@ -293,43 +314,39 @@ export default function ProjectCustomersPage() {
   );
 
   useEffect(() => {
-    if (payOpenId == null) {
+    if (!payRow) {
       setPayDetail(null);
       setPayContractId(null);
-      setPayContractNumber(null);
+      setPayContracts([]);
       setBal(null);
       setTopUpOpen(false);
       return;
     }
-    void loadPayDetail(payOpenId);
+    void loadPayDetail(payRow.id);
 
-    // Платёж записываем в договор клиента. Ищем по телефону, а не среди
-    // последних 200 договоров: в большом проекте старый договор туда не попадёт,
-    // и платёж не зачтётся в график.
-    const customer = rows.find((r) => r.id === payOpenId);
-    if (!customer) return;
     // Сразу ставим договор, долг которого показан в строке клиента
-    setPayContractId(customer.finance?.contractId ?? null);
-    setPayContractNumber(customer.finance?.contractNumber ?? null);
-    if (!customer.apartmentId) return;
-    // и уточняем, если к квартире клиента привязан другой его договор
+    const f = payRow.finance;
+    setPayContractId(f?.contractId ?? null);
+    setPayContracts(
+      f?.contractId ? [{ id: f.contractId, number: f.contractNumber ?? "" }] : [],
+    );
+    // и подгружаем остальные его договоры. Ищем по телефону, а не среди
+    // последних 200 договоров: в большом проекте старый договор туда не попадёт.
     let alive = true;
     void (async () => {
       try {
         const res = await contractsApi.list(projectId, {
-          search: customer.phone,
+          search: payRow.phone,
           limit: "200",
         });
-        const linked = res.items.find(
-          (c) =>
-            c.status !== "CANCELED" &&
-            c.customer.id === customer.id &&
-            c.apartment?.id === customer.apartmentId,
+        const own = res.items.filter(
+          (c) => c.status !== "CANCELED" && c.customer.id === payRow.id,
         );
-        if (alive && linked) {
-          setPayContractId(linked.id);
-          setPayContractNumber(linked.number);
-        }
+        if (!alive || own.length === 0) return;
+        setPayContracts(own);
+        const linked =
+          payRow.apartmentId && own.find((c) => c.apartment?.id === payRow.apartmentId);
+        if (linked) setPayContractId(linked.id);
       } catch {
         /* остаётся договор из строки клиента */
       }
@@ -337,7 +354,7 @@ export default function ProjectCustomersPage() {
     return () => {
       alive = false;
     };
-  }, [payOpenId, loadPayDetail, rows, projectId]);
+  }, [payRow, loadPayDetail, projectId]);
 
   const load = useCallback(async () => {
     if (!projectId || Number.isNaN(projectId)) return;
@@ -661,7 +678,7 @@ export default function ProjectCustomersPage() {
                 setSearchText(e.target.value);
                 setPage(1);
               }}
-              placeholder="Имя, телефон, паспорт, квартира…"
+              placeholder="Имя, телефон, договор, квартира…"
               className={`${inputCls} w-full pl-9`}
             />
           </div>
@@ -793,7 +810,7 @@ export default function ProjectCustomersPage() {
                       <div className="flex items-center justify-end gap-1">
                         <button
                           type="button"
-                          onClick={() => setPayOpenId(r.id)}
+                          onClick={() => setPayRow(r)}
                           className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:border-[#1E3A8A] hover:text-[#1E3A8A]"
                         >
                           <CreditCard className="h-4 w-4" /> {t("payments")}
@@ -963,7 +980,7 @@ export default function ProjectCustomersPage() {
               </h3>
               <button
                 type="button"
-                onClick={() => setPayOpenId(null)}
+                onClick={() => setPayRow(null)}
                 className="rounded-xl p-2 text-slate-400 hover:bg-slate-100"
                 aria-label={t("close")}
               >
@@ -1126,9 +1143,27 @@ export default function ProjectCustomersPage() {
                   <p className="text-[10px] font-black uppercase tracking-widest text-slate-600">
                     {t("paymentAdd")}
                   </p>
-                  {payContractNumber && (
+                  {payContracts.length > 1 && (
+                    <label className="block space-y-1">
+                      <span className="text-[10px] font-black uppercase text-slate-500">
+                        Договор
+                      </span>
+                      <select
+                        className={inputClass}
+                        value={payContractId ?? ""}
+                        onChange={(e) => setPayContractId(Number(e.target.value))}
+                      >
+                        {payContracts.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {payContractLabel(c)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {payContract && (
                     <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[10px] font-bold text-emerald-800">
-                      Оплата будет учтена в договоре №{payContractNumber} и отразится в аналитике.
+                      Оплата будет учтена в договоре №{payContract.number} и отразится в аналитике.
                       Сумма сверх остатка по договору уйдёт на баланс клиента.
                     </p>
                   )}
