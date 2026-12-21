@@ -127,7 +127,7 @@ export default function BookingsPage() {
       : 0;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 pb-24">
+    <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-black text-[#1E3A8A]">

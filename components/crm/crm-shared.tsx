@@ -2,12 +2,27 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { ChevronLeft, ChevronRight, Search, type LucideIcon } from "lucide-react";
 import { crmApi, type CrmProject, type CrmQuery, type Currency } from "@/lib/crm-api";
 import { formatMoney } from "@/lib/currency";
 
 export const inputCls =
-  "h-10 px-3 text-sm font-bold text-slate-900 bg-white border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 focus:border-[#1E3A8A]";
+  "h-10 px-3 text-sm font-medium text-slate-900 bg-white border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 focus:border-[#1E3A8A]";
+
+/** Шапка таблиц CRM. */
+export const theadCls =
+  "border-b border-slate-200 bg-slate-50 text-left text-xs font-semibold text-slate-500 [&_th]:whitespace-nowrap";
+
+/** Белая карточка раздела: фильтры, таблица. */
+export const cardCls = "rounded-2xl border border-slate-200 bg-white";
+
+/** Второстепенная кнопка в шапке раздела (Excel, настройки…). */
+export const btnCls =
+  "inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50";
+
+/** Главная кнопка раздела. */
+export const btnPrimaryCls =
+  "inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-xl bg-[#F97316] px-4 text-sm font-bold text-white transition-colors hover:bg-orange-600 disabled:opacity-50";
 
 export const fmtNum = (v: number | string | null | undefined) =>
   Number(v ?? 0).toLocaleString("ru-RU", { maximumFractionDigits: 2 });
@@ -25,6 +40,60 @@ export const OPS_FORMS: [string, string, string] = ["операция", "опе�
 export const fmtDate = (v: string | null | undefined) =>
   v ? new Date(v).toLocaleDateString("ru-RU") : "—";
 
+/** Период «с … по …». На телефоне занимает всю строку. */
+export function DateRange({
+  from,
+  to,
+  onFrom,
+  onTo,
+}: {
+  from: string;
+  to: string;
+  onFrom: (v: string) => void;
+  onTo: (v: string) => void;
+}) {
+  const cls = `${inputCls} min-w-0 flex-1 px-2 sm:flex-none sm:px-3`;
+  return (
+    <div className="flex w-full items-center gap-1.5 text-sm font-medium text-slate-500 sm:w-auto">
+      с
+      <input type="date" aria-label="С даты" value={from} onChange={(e) => onFrom(e.target.value)} className={cls} />
+      по
+      <input type="date" aria-label="По дату" value={to} onChange={(e) => onTo(e.target.value)} className={cls} />
+    </div>
+  );
+}
+
+/** Пустое состояние или загрузка вместо таблицы. */
+export function TableState({ text, icon: Icon }: { text: string; icon?: LucideIcon }) {
+  return (
+    <div className="flex h-40 flex-col items-center justify-center gap-2 text-slate-400">
+      {Icon && <Icon className="h-8 w-8" />}
+      <p className="text-sm font-semibold">{text}</p>
+    </div>
+  );
+}
+
+/** Заголовок раздела: название, подпись и кнопки справа. */
+export function PageHeader({
+  title,
+  sub,
+  children,
+}: {
+  title: string;
+  sub?: React.ReactNode;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="min-w-0">
+        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">{title}</h1>
+        {sub && <p className="mt-0.5 text-sm text-slate-500">{sub}</p>}
+      </div>
+      {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
+    </div>
+  );
+}
+
 /** Сумма в валюте договора; для USD — с эквивалентом в сумах второй строкой. */
 export function MoneyCell({
   amount,
@@ -41,7 +110,7 @@ export function MoneyCell({
     <span className={`whitespace-nowrap ${className}`}>
       {formatMoney(amount, currency)}
       {currency === "USD" && uzs != null && (
-        <span className="block text-[11px] font-medium text-slate-400">
+        <span className="block text-xs font-normal text-slate-500">
           ≈ {fmtNum(uzs)} сум
         </span>
       )}
@@ -185,12 +254,10 @@ export function SummaryCard({
   tone?: string;
 }) {
   return (
-    <div className="rounded-[1.5rem] border border-slate-100 bg-white p-5 shadow-sm">
-      <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">
-        {label}
-      </p>
-      <p className={`mt-1 text-lg font-black leading-tight ${tone}`}>{value}</p>
-      {sub && <p className="mt-0.5 text-[11px] font-bold text-slate-400">{sub}</p>}
+    <div className={`${cardCls} p-3 sm:p-4`}>
+      <p className="text-xs font-medium text-slate-500">{label}</p>
+      <p className={`mt-1 text-[15px] font-bold leading-tight tabular-nums sm:text-xl ${tone}`}>{value}</p>
+      {sub && <p className="mt-1 text-xs text-slate-500">{sub}</p>}
     </div>
   );
 }
@@ -209,7 +276,7 @@ export function Pager({
   const pages = Math.max(1, Math.ceil(total / limit));
   if (pages <= 1) return null;
   return (
-    <div className="flex items-center justify-between border-t border-slate-100 px-5 py-3 text-xs font-bold text-slate-500">
+    <div className="flex items-center justify-between border-t border-slate-100 px-4 py-3 text-sm font-medium text-slate-500">
       <span>
         {(page - 1) * limit + 1}–{Math.min(total, page * limit)} из {total}
       </span>
@@ -256,6 +323,16 @@ export function NoCrmProjects({ what }: { what: string }) {
     </div>
   );
 }
+
+/** Цвет метки «N дн. просрочки»: чем давнее, тем заметнее. */
+export const daysTone = (d: number) =>
+  d > 90
+    ? "bg-red-600 text-white"
+    : d > 60
+      ? "bg-red-100 text-red-700"
+      : d > 30
+        ? "bg-orange-100 text-orange-700"
+        : "bg-amber-100 text-amber-700";
 
 /** Ссылка на карточку договора внутри проекта. */
 export const contractHref = (projectId: number, contractId: number) =>

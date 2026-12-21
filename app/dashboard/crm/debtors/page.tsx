@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, ChevronDown, Download, Loader2, PartyPopper } from "lucide-react";
 import * as XLSX from "xlsx";
@@ -16,14 +16,21 @@ import {
   CONTRACTS_FORMS,
   MoneyCell,
   NoCrmProjects,
+  PageHeader,
+  Pager,
   ProjectSelect,
   SearchBox,
+  TableState,
   bothCurrencies,
+  btnCls,
+  cardCls,
   contractHref,
+  daysTone,
   fmtDate,
   fmtNum,
   inputCls,
   plural,
+  theadCls,
   useCrmProjects,
   useCrmQuery,
 } from "@/components/crm/crm-shared";
@@ -31,21 +38,14 @@ import {
 const apt = (r: CrmDebtorRow) =>
   `${r.apartment.sectionKey ? `${r.apartment.sectionKey} · ` : ""}№${r.apartment.number}`;
 
-const BUCKETS = [
-  { key: "d30", label: "до 30 дней", min: 0, tone: "text-amber-600" },
-  { key: "d60", label: "31–60 дней", min: 31, tone: "text-orange-600" },
-  { key: "d90", label: "61–90 дней", min: 61, tone: "text-red-500" },
-  { key: "d90p", label: "больше 90 дней", min: 91, tone: "text-red-700" },
-] as const;
+const LIMIT = 50;
 
-const daysTone = (d: number) =>
-  d > 90
-    ? "bg-red-600 text-white"
-    : d > 60
-      ? "bg-red-100 text-red-700"
-      : d > 30
-        ? "bg-orange-100 text-orange-700"
-        : "bg-amber-100 text-amber-700";
+const BUCKETS = [
+  { key: "d30", label: "До 30 дней", min: 0, tone: "text-amber-700" },
+  { key: "d60", label: "31–60 дней", min: 31, tone: "text-orange-700" },
+  { key: "d90", label: "61–90 дней", min: 61, tone: "text-red-600" },
+  { key: "d90p", label: "Больше 90 дней", min: 91, tone: "text-red-700" },
+] as const;
 
 export default function CrmDebtorsPage() {
   const projects = useCrmProjects();
@@ -54,6 +54,8 @@ export default function CrmDebtorsPage() {
   const [currency, setCurrency] = useState<Currency | "">("");
   const [minDays, setMinDays] = useState(0);
   const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<"days" | "amount">("days");
+  const [page, setPage] = useState(1);
   const [open, setOpen] = useState<Set<number>>(new Set());
 
   const filters: CrmQuery = {
@@ -63,6 +65,22 @@ export default function CrmDebtorsPage() {
     search: search || undefined,
   };
   const { data, loading, error } = useCrmQuery(crmApi.debtors, filters);
+  /** Сменили фильтр — показываем с первой страницы. */
+  const set =
+    <T,>(fn: (v: T) => void) =>
+    (v: T) => {
+      fn(v);
+      setPage(1);
+    };
+  // С сервера строки приходят по давности просрочки
+  const rows = useMemo(
+    () =>
+      sort === "amount"
+        ? [...(data?.rows ?? [])].sort((a, b) => b.overdueUzs - a.overdueUzs)
+        : (data?.rows ?? []),
+    [data, sort],
+  );
+  const pageRows = rows.slice((page - 1) * LIMIT, page * LIMIT);
 
   const toggle = (id: number) =>
     setOpen((s) => {
@@ -122,33 +140,28 @@ export default function CrmDebtorsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900">Должники</h1>
-          <p className="mt-0.5 text-sm text-slate-500">
+      <PageHeader
+        title="Должники"
+        sub={
+          <>
             Просрочка по графику во всех проектах{allowed ? ` (${allowed.length})` : ""}
             {data ? ` · ${plural(data.count, CONTRACTS_FORMS)}` : ""}
-          </p>
-        </div>
-        <button
-          onClick={exportXlsx}
-          disabled={!data?.count}
-          className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
-        >
+          </>
+        }
+      >
+        <button onClick={exportXlsx} disabled={!data?.count} className={btnCls}>
           <Download className="h-4 w-4" /> Excel
         </button>
-      </div>
+      </PageHeader>
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
-        <div className="rounded-[1.5rem] border border-red-100 bg-red-50 p-5 shadow-sm">
-          <p className="text-[10px] font-black uppercase tracking-widest text-red-400">
-            Всего просрочено
-          </p>
-          <p className="mt-1 text-lg font-black leading-tight text-red-600">
-            {fmtNum(data?.totalUzs)} сум
+        <div className="col-span-2 rounded-2xl border border-red-200 bg-red-50 p-3 sm:p-4 lg:col-span-1">
+          <p className="text-xs font-medium text-red-700">Всего просрочено</p>
+          <p className="mt-1 text-xl font-bold leading-tight tabular-nums text-red-700">
+            {data ? `${fmtNum(data.totalUzs)} сум` : "…"}
           </p>
           {data && (
-            <p className="mt-0.5 text-[11px] font-bold text-red-400">
+            <p className="mt-1 text-xs text-red-700/80">
               {bothCurrencies(data.byCurrency)}
             </p>
           )}
@@ -156,28 +169,29 @@ export default function CrmDebtorsPage() {
         {BUCKETS.map((b) => (
           <button
             key={b.key}
-            onClick={() => setMinDays(minDays === b.min && b.min > 0 ? 0 : b.min)}
-            className={`rounded-[1.5rem] border bg-white p-5 text-left shadow-sm transition hover:border-slate-300 ${
-              minDays === b.min && b.min > 0 ? "border-[#1E3A8A] ring-2 ring-[#1E3A8A]/15" : "border-slate-100"
+            onClick={() => set(setMinDays)(minDays === b.min && b.min > 0 ? 0 : b.min)}
+            aria-pressed={minDays === b.min && b.min > 0}
+            className={`rounded-2xl border bg-white p-3 text-left sm:p-4 transition-colors hover:border-slate-400 ${
+              minDays === b.min && b.min > 0 ? "border-[#1E3A8A] ring-2 ring-[#1E3A8A]/15" : "border-slate-200"
             }`}
             title={b.min ? `Показать с просрочкой от ${b.min} дней` : undefined}
           >
-            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">{b.label}</p>
-            <p className={`mt-1 text-lg font-black leading-tight ${b.tone}`}>
-              {fmtNum(data?.buckets[b.key])} сум
+            <p className="text-xs font-medium text-slate-500">{b.label}</p>
+            <p className={`mt-1 text-[15px] font-bold leading-tight tabular-nums sm:text-xl ${b.tone}`}>
+              {data ? `${fmtNum(data.buckets[b.key])} сум` : "…"}
             </p>
           </button>
         ))}
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 rounded-[1.5rem] border border-slate-100 bg-white p-4 shadow-sm">
-        <SearchBox onSearch={setSearch} placeholder="Клиент, телефон, № договора, квартира…" />
+      <div className={`${cardCls} flex flex-wrap items-center gap-3 p-3`}>
+        <SearchBox onSearch={set(setSearch)} placeholder="Клиент, телефон, № договора, квартира…" />
         {allowed && allowed.length > 1 && (
-          <ProjectSelect projects={allowed} value={projectId} onChange={setProjectId} />
+          <ProjectSelect projects={allowed} value={projectId} onChange={set(setProjectId)} />
         )}
         <select
           value={currency}
-          onChange={(e) => setCurrency(e.target.value as Currency | "")}
+          onChange={(e) => set(setCurrency)(e.target.value as Currency | "")}
           className={inputCls}
           aria-label="Валюта"
         >
@@ -187,7 +201,7 @@ export default function CrmDebtorsPage() {
         </select>
         <select
           value={minDays}
-          onChange={(e) => setMinDays(Number(e.target.value))}
+          onChange={(e) => set(setMinDays)(Number(e.target.value))}
           className={inputCls}
           aria-label="Просрочка от"
         >
@@ -197,6 +211,18 @@ export default function CrmDebtorsPage() {
           <option value={61}>от 61 дня</option>
           <option value={91}>от 91 дня</option>
         </select>
+        <select
+          value={sort}
+          onChange={(e) => {
+            setSort(e.target.value as "days" | "amount");
+            setPage(1);
+          }}
+          className={inputCls}
+          aria-label="Сортировка"
+        >
+          <option value="days">Сначала давние</option>
+          <option value="amount">Сначала крупные</option>
+        </select>
       </div>
 
       {error && (
@@ -205,90 +231,100 @@ export default function CrmDebtorsPage() {
         </div>
       )}
 
-      <div className="relative overflow-hidden rounded-[2rem] border border-slate-100 bg-white shadow-sm">
+      <div className={`${cardCls} relative overflow-hidden`}>
         {loading && data && (
-          <div className="absolute right-4 top-3 z-10">
-            <Loader2 className="h-4 w-4 animate-spin text-slate-400" />
-          </div>
+          <Loader2 className="absolute right-4 top-3 z-10 h-4 w-4 animate-spin text-slate-400" />
         )}
         {!data ? (
-          <div className="flex h-40 items-center justify-center text-sm font-bold text-slate-400">
-            Загрузка…
-          </div>
+          <TableState text="Загрузка…" />
         ) : data.rows.length === 0 ? (
-          <div className="flex h-40 flex-col items-center justify-center gap-2 text-slate-400">
-            <PartyPopper className="h-8 w-8" />
-            <p className="text-sm font-bold">Просроченных платежей нет</p>
-          </div>
+          <TableState icon={PartyPopper} text="Просроченных платежей нет" />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="border-b border-slate-100 bg-slate-50 text-left text-[10px] font-black uppercase tracking-widest text-slate-400">
+              <thead className={theadCls}>
                 <tr>
-                  <th className="w-8 px-3 py-3.5" />
-                  <th className="px-4 py-3.5">Клиент</th>
-                  <th className="px-4 py-3.5">Договор</th>
-                  <th className="px-4 py-3.5 text-right">Просрочено</th>
-                  <th className="px-4 py-3.5">Дней</th>
-                  <th className="px-4 py-3.5">Последний платёж</th>
-                  <th className="px-4 py-3.5">Следующий</th>
-                  <th className="px-4 py-3.5 text-right">Остаток</th>
-                  <th className="px-4 py-3.5">Менеджер</th>
+                  <th className="w-8 py-3 pl-3" />
+                  <th className="px-3 py-3">Клиент</th>
+                  <th className="px-3 py-3">Договор</th>
+                  <th className="px-3 py-3 text-right">Просрочено</th>
+                  <th className="px-3 py-3">Дней</th>
+                  <th className="px-3 py-3">Последний платёж</th>
+                  <th className="px-3 py-3">Следующий платёж</th>
+                  <th className="px-3 py-3 text-right">Остаток</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-50">
-                {data.rows.map((r) => {
+              <tbody className="divide-y divide-slate-100">
+                {pageRows.map((r) => {
                   const isOpen = open.has(r.contractId);
                   return (
                     <Fragment key={r.contractId}>
                       <tr
                         onClick={() => toggle(r.contractId)}
-                        className={`cursor-pointer transition ${isOpen ? "bg-slate-50" : "hover:bg-slate-50/60"}`}
+                        className={`cursor-pointer transition-colors ${isOpen ? "bg-slate-50" : "hover:bg-slate-50"}`}
                       >
-                        <td className="px-3 py-3 text-slate-400">
-                          <ChevronDown
-                            className={`h-4 w-4 transition-transform ${isOpen ? "rotate-180" : ""}`}
-                          />
+                        <td className="py-2.5 pl-3 text-slate-400">
+                          <button
+                            type="button"
+                            aria-expanded={isOpen}
+                            aria-label={isOpen ? "Свернуть" : "Показать неоплаченные платежи"}
+                            className="block rounded p-0.5 hover:text-slate-700"
+                          >
+                            <ChevronDown
+                              className={`h-4 w-4 transition-transform ${isOpen ? "rotate-180" : ""}`}
+                            />
+                          </button>
                         </td>
-                        <td className="px-4 py-3">
-                          <p className="max-w-[200px] truncate font-bold text-slate-900">
+                        <td className="px-3 py-2.5">
+                          <p
+                            className="max-w-[190px] truncate font-semibold text-slate-900 min-[1500px]:max-w-[240px] min-[1700px]:max-w-[320px]"
+                            title={r.customer.name}
+                          >
                             {r.customer.name}
                           </p>
-                          <p className="whitespace-nowrap text-xs text-slate-500">
-                            {[r.customer.phone, ...(r.customer.extraPhones ?? [])]
-                              .map((p) => formatPhoneNumber(p))
-                              .join(", ")}
+                          <p className="flex flex-wrap gap-x-2 text-xs text-slate-500">
+                            {[r.customer.phone, ...(r.customer.extraPhones ?? [])].map((p) => (
+                              <a
+                                key={p}
+                                href={`tel:+${p.replace(/\D/g, "")}`}
+                                onClick={(e) => e.stopPropagation()}
+                                className="whitespace-nowrap hover:text-[#1E3A8A] hover:underline"
+                              >
+                                {formatPhoneNumber(p)}
+                              </a>
+                            ))}
                           </p>
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="whitespace-nowrap px-3 py-2.5">
                           <Link
                             href={contractHref(r.project.id, r.contractId)}
                             onClick={(e) => e.stopPropagation()}
-                            className="font-black text-[#1E3A8A] hover:underline"
+                            className="font-bold text-[#1E3A8A] hover:underline"
                           >
-                            №{r.number}
+                            {r.number}
                           </Link>
-                          <p className="text-xs text-slate-400">
+                          <p className="text-xs text-slate-500">
                             {r.project.name} · {apt(r)}
+                            {r.manager ? ` · ${r.manager.name}` : ""}
                           </p>
                         </td>
-                        <td className="px-4 py-3 text-right font-black text-red-600">
+                        <td className="px-3 py-2.5 text-right font-bold text-red-600">
                           <MoneyCell amount={r.overdueAmount} uzs={r.overdueUzs} currency={r.currency} />
                         </td>
-                        <td className="px-4 py-3">
-                          <span className={`rounded-full px-2.5 py-1 text-[10px] font-black ${daysTone(r.overdueDays)}`}>
+                        <td className="whitespace-nowrap px-3 py-2.5">
+                          <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${daysTone(r.overdueDays)}`}>
                             {r.overdueDays} дн.
                           </span>
-                          <p className="mt-1 whitespace-nowrap text-[11px] text-slate-400">с {fmtDate(r.overdueSince)}</p>
+                          <p className="mt-0.5 text-xs text-slate-500">с {fmtDate(r.overdueSince)}</p>
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-500">
-                          {fmtDate(r.lastPaymentAt)}
+                        <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">
+                          {r.lastPaymentAt ? fmtDate(r.lastPaymentAt) : "не было"}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-500">
+                        <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">
                           {r.nextDue ? (
                             <>
                               {fmtDate(r.nextDue.dueDate)}
-                              <span className="block font-bold text-slate-700">
+                              <span className="block text-xs text-slate-500">
                                 {formatMoney(r.nextDue.left, r.currency)}
                               </span>
                             </>
@@ -296,18 +332,17 @@ export default function CrmDebtorsPage() {
                             "—"
                           )}
                         </td>
-                        <td className="px-4 py-3 text-right font-bold text-slate-700">
+                        <td className="px-3 py-2.5 text-right font-semibold text-slate-700">
                           <MoneyCell amount={r.remainingAmount} currency={r.currency} />
                         </td>
-                        <td className="px-4 py-3 text-xs text-slate-500">{r.manager?.name ?? "—"}</td>
                       </tr>
                       {isOpen && (
                         <tr className="bg-slate-50">
                           <td />
-                          <td colSpan={8} className="px-4 pb-4">
-                            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+                          <td colSpan={7} className="px-3 pb-4">
+                            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
                               <table className="w-full text-xs">
-                                <thead className="bg-slate-50 text-left text-[10px] font-black uppercase tracking-widest text-slate-400">
+                                <thead className="bg-slate-50 text-left text-xs font-semibold text-slate-500">
                                   <tr>
                                     <th className="px-3 py-2">Срок</th>
                                     <th className="px-3 py-2">Платёж</th>
@@ -353,6 +388,7 @@ export default function CrmDebtorsPage() {
             </table>
           </div>
         )}
+        {data && <Pager page={page} total={rows.length} limit={LIMIT} onPage={setPage} />}
       </div>
 
       {data && data.count > 0 && (

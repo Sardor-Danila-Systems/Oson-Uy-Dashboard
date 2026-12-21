@@ -14,7 +14,13 @@
       "floors": "Qavatlar",
       "subscriptions": "Tariflar",
       "profile": "Profil",
-      "onboarding": "O'qitish"
+      "onboarding": "O'qitish",
+      "cabinet": "Quruvchi kabineti",
+      "groups": {
+        "sales": "Sotuv",
+        "object": "Obyekt",
+        "account": "Hisob"
+      }
     },
     "auth": {
       "loginTitle": "Kabinetga kirish",
@@ -69,6 +75,33 @@
         "RESERVED": "BRON",
         "SOLD": "SOTILDI",
         "CANCELED": "BEKOR"
+      },
+      "crm": {
+        "received": "Tushum, {month}",
+        "sales": "Sotuvlar, {month}",
+        "was": "{date} holatiga: {sum}",
+        "overdue": "Muddati o'tgan",
+        "remaining": "Olinishi kerak",
+        "contracts": "{n} ta shartnoma",
+        "byMonth": "Oylar bo'yicha tushum",
+        "byMonthHint": "So'mda, balansdan to'lovlarsiz",
+        "upTo": "{day}-kungacha",
+        "ops": "{n} ta operatsiya",
+        "allPayments": "Barcha to'lovlar",
+        "topDebts": "Eng katta qarzlar",
+        "allDebts": "Barcha qarzdorlar",
+        "noDebts": "Muddati o'tgan to'lov yo'q",
+        "days": "{n} kun",
+        "projectLinks": {
+          "chessboard": "Shaxmatka",
+          "customers": "Mijozlar",
+          "contracts": "Shartnomalar",
+          "reports": "Hisobotlar"
+        },
+        "leadsSub": "Jami {total}, yangi {fresh}, ishlov berilgan {done}%",
+        "ratingSub": "reyting {rating}",
+        "loadError": "Sotuvlarni yuklab bo'lmadi",
+        "leadsError": "Arizalarni yuklab bo'lmadi"
       }
     },
     "progress": {
@@ -143,6 +176,7 @@
       "back": "Loyihalarga",
       "blockTitle": "{code} bloki",
       "blockDefault": "Blok kodi yo'q",
+      "freeOf": "bo‘sh: {free} / {total}",
       "blockShort": "{code} bloki",
       "legend": {
         "free": "Bo'sh",
@@ -205,7 +239,9 @@
         "floorFrom": "Qavat dan",
         "floorTo": "gacha",
         "reset": "Tozalash",
-        "matrixHint": "Qatorlar — qavatlar, ustunlar — bloklar (kirish eshigi | bilan)",
+        "from": "dan",
+        "to": "gacha",
+        "roomsAny": "Xonalar: har qanday",
         "noMatch": "Filtr bo‘yicha kvartira yo‘q — filtrlarni o‘zgartiring yoki tozalang."
       },
       "floorLabel": "Qavat",
@@ -265,6 +301,7 @@
       "copied": "Nusxa olindi",
       "copyFail": "Nusxa xato",
       "regenerate": "Yangi kod",
+      "regenerateConfirm": "«{name}» uchun yangi kod berilsinmi? Eski kod darhol ishlamay qoladi.",
       "regenerated": "Kod yangilandi",
       "regenerateError": "Kod yangilanmadi",
       "edit": "Tahrirlash",

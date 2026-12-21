@@ -20,12 +20,12 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Globe,
   Wallet,
   AlertTriangle,
 } from "lucide-react";
 import { Onboarding } from "@/components/dashboard/Onboarding";
 import { AnimatePresence } from "framer-motion";
-import { CiGlobe } from "react-icons/ci";
 import { useTranslations, useLocale } from "next-intl";
 
 const STORAGE_KEY = "oson_uy_developer_name";
@@ -152,21 +152,29 @@ export default function DashboardLayout({
 
   // Пункты меню с уровнем доступа: sales — минимум, manager — без биллинга, owner — всё
   const ALL_NAV = [
-    { name: t("nav.dashboard"), href: "/dashboard", icon: LayoutDashboard, min: "SALES" },
-    { name: t("nav.leads"), href: "/dashboard/leads", icon: Users, min: "SALES" },
-    { name: t("nav.projects"), href: "/dashboard/projects", icon: Building2, min: "SALES" },
-    { name: t("nav.crmContracts"), href: "/dashboard/crm/contracts", icon: FileText, min: "SALES", crm: "contracts" },
-    { name: t("nav.crmPayments"), href: "/dashboard/crm/payments", icon: Wallet, min: "SALES", crm: "payments" },
-    { name: t("nav.crmDebtors"), href: "/dashboard/crm/debtors", icon: AlertTriangle, min: "SALES", crm: "finance" },
-    { name: t("nav.progress"), href: "/dashboard/progress", icon: CheckCircle2, min: "MANAGER" },
-    { name: t("nav.floors"), href: "/dashboard/floors", icon: Layers, min: "MANAGER" },
-    { name: t("nav.subscriptions"), href: "/dashboard/subscriptions", icon: CreditCard, min: "OWNER" },
-    { name: t("nav.profile"), href: "/dashboard/profile", icon: UserCircle, min: "OWNER" },
+    { name: t("nav.dashboard"), href: "/dashboard", icon: LayoutDashboard, min: "SALES", group: "main" },
+    { name: t("nav.leads"), href: "/dashboard/leads", icon: Users, min: "SALES", group: "main" },
+    { name: t("nav.projects"), href: "/dashboard/projects", icon: Building2, min: "SALES", group: "main" },
+    { name: t("nav.crmContracts"), href: "/dashboard/crm/contracts", icon: FileText, min: "SALES", crm: "contracts", group: "sales" },
+    { name: t("nav.crmPayments"), href: "/dashboard/crm/payments", icon: Wallet, min: "SALES", crm: "payments", group: "sales" },
+    { name: t("nav.crmDebtors"), href: "/dashboard/crm/debtors", icon: AlertTriangle, min: "SALES", crm: "finance", group: "sales" },
+    { name: t("nav.progress"), href: "/dashboard/progress", icon: CheckCircle2, min: "MANAGER", group: "object" },
+    { name: t("nav.floors"), href: "/dashboard/floors", icon: Layers, min: "MANAGER", group: "object" },
+    { name: t("nav.subscriptions"), href: "/dashboard/subscriptions", icon: CreditCard, min: "OWNER", group: "account" },
+    { name: t("nav.profile"), href: "/dashboard/profile", icon: UserCircle, min: "OWNER", group: "account" },
   ] as const;
   const RANK: Record<string, number> = { SALES: 0, MANAGER: 1, OWNER: 2 };
   const navItems = ALL_NAV.filter(
     (i) => RANK[accountRole] >= RANK[i.min] && (!("crm" in i) || crmAccess[i.crm]),
   );
+  const navGroups = (["main", "sales", "object", "account"] as const)
+    .map((key) => ({ key, items: navItems.filter((i) => i.group === key) }))
+    .filter((g) => g.items.length > 0);
+  // Внутренние страницы (проект, договор) тоже подсвечивают свой раздел
+  const isActiveHref = (href: string) =>
+    href === "/dashboard"
+      ? pathname === href
+      : pathname === href || pathname.startsWith(`${href}/`);
   const roleLabel =
     accountRole === "SALES"
       ? "Отдел продаж"
@@ -174,7 +182,7 @@ export default function DashboardLayout({
         ? "Менеджер"
         : t("common.developer");
 
-  const sidebarClass = `fixed inset-y-0 left-0 z-50 w-72 bg-white border-r border-slate-100 shadow-2xl transition-transform duration-300 transform md:translate-x-0 ${isSidebarOpen ? "translate-x-0" : "-translate-x-full"}`;
+  const sidebarClass = `fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-200 transition-transform duration-300 transform md:translate-x-0 ${isSidebarOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"}`;
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col md:flex-row">
@@ -182,70 +190,91 @@ export default function DashboardLayout({
       <aside className={sidebarClass}>
         <div className="flex h-full min-h-0 flex-col">
           {/* Logo Section */}
-          <div className="shrink-0 p-8">
+          <div className="shrink-0 px-5 py-5">
             <Link href="/dashboard" className="flex items-center gap-3">
-              <div className="bg-[#1E3A8A] p-2.5 rounded-2xl shadow-lg shadow-blue-900/20 text-white">
-                <Building className="h-6 w-6" />
+              <div className="rounded-xl bg-[#1E3A8A] p-2 text-white">
+                <Building className="h-5 w-5" />
               </div>
               <div>
-                <h1 className="text-xl font-black text-[#1E3A8A] leading-tight">Oson <span className="text-[#F97316]">Uy</span></h1>
-                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Dashboard</p>
+                <p className="text-lg font-black leading-tight text-[#1E3A8A]">Oson <span className="text-[#F97316]">Uy</span></p>
+                <p className="text-[11px] font-medium text-slate-500">{t("nav.cabinet")}</p>
               </div>
             </Link>
           </div>
 
           {/* Navigation */}
-          <nav className="min-h-0 flex-1 space-y-2 overflow-y-auto px-4">
-            {navItems.map((item) => {
-              const isActive = pathname === item.href;
-              return (
-                <Link
-                  key={item.name}
-                  href={item.href}
-                  onClick={() => setIsSidebarOpen(false)}
-                  className={`flex items-center gap-4 px-5 py-4 rounded-2xl font-bold text-sm transition-all group ${
-                    isActive 
-                      ? "bg-[#1E3A8A] text-white shadow-xl shadow-blue-900/20" 
-                      : "text-slate-500 hover:bg-slate-50 hover:text-[#1E3A8A]"
-                  }`}
-                >
-                  <item.icon className={`h-5 w-5 ${isActive ? "text-white" : "text-slate-400 group-hover:text-[#1E3A8A]"}`} />
-                  {item.name}
-                </Link>
-              );
-            })}
-            <button
-              onClick={() => {
-                setShowOnboarding(true);
-                setIsSidebarOpen(false);
-              }}
-              className="w-full flex items-center gap-4 px-5 py-4 rounded-2xl font-bold text-sm text-slate-500 hover:bg-slate-50 hover:text-[#1E3A8A] transition-all group"
-            >
-              <Info className="h-5 w-5 text-slate-400 group-hover:text-[#1E3A8A]" />
-              {t("nav.onboarding")}
-            </button>
-            <button
-              onClick={toggleLocale}
-              className="w-full flex items-center gap-4 px-5 py-4 rounded-2xl font-bold text-sm text-slate-500 hover:bg-slate-50 hover:text-[#3C55BE] transition-all group"
-            >
-              <CiGlobe className="h-5 w-5 text-slate-400 group-hover:text-[#3C55BE]" />
-              {locale === "ru" ? "O'zbekcha" : "Русский"}
-            </button>
+          <nav className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+            {navGroups.map((group) => (
+              <div key={group.key} className="mb-3">
+                {group.key !== "main" && (
+                  <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400">
+                    {t(`nav.groups.${group.key}`)}
+                  </p>
+                )}
+                <div className="space-y-0.5">
+                  {group.items.map((item) => {
+                    const isActive = isActiveHref(item.href);
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        aria-current={isActive ? "page" : undefined}
+                        onClick={() => setIsSidebarOpen(false)}
+                        className={`group flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-semibold transition-colors ${
+                          isActive
+                            ? "bg-[#1E3A8A] text-white"
+                            : "text-slate-600 hover:bg-slate-100 hover:text-[#1E3A8A]"
+                        }`}
+                      >
+                        <item.icon className={`h-[18px] w-[18px] shrink-0 ${isActive ? "text-white" : "text-slate-400 group-hover:text-[#1E3A8A]"}`} />
+                        {item.name}
+                      </Link>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </nav>
 
           {/* Bottom Section */}
-          <div className="shrink-0 border-t border-slate-50 p-4">
-            <div className="bg-slate-50 rounded-[2rem] p-6 space-y-4">
-              <div className="space-y-1">
-                <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">{roleLabel}</p>
-                <p className="text-sm font-bold text-slate-900 truncate">{developerName || "—"}</p>
+          <div className="shrink-0 border-t border-slate-100 p-3">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowOnboarding(true);
+                  setIsSidebarOpen(false);
+                }}
+                className="flex flex-1 items-center gap-2 rounded-xl px-3 py-2 text-[13px] font-semibold text-slate-500 transition-colors hover:bg-slate-100 hover:text-[#1E3A8A]"
+              >
+                <Info className="h-4 w-4" />
+                {t("nav.onboarding")}
+              </button>
+              <button
+                type="button"
+                onClick={toggleLocale}
+                className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-[13px] font-semibold text-slate-500 transition-colors hover:bg-slate-100 hover:text-[#1E3A8A]"
+              >
+                <Globe className="h-4 w-4" />
+                {locale === "ru" ? "O'zbekcha" : "Русский"}
+              </button>
+            </div>
+            <div className="mt-2 flex items-center gap-2 rounded-xl bg-slate-50 py-2 pl-3 pr-2">
+              <div className="min-w-0 flex-1">
+                {/* До проверки сессии имя не показываем: на сервере его нет */}
+                <p className="truncate text-sm font-bold text-slate-900">
+                  {(!checkingSession && developerName) || "—"}
+                </p>
+                <p className="text-[11px] font-medium text-slate-500">{roleLabel}</p>
               </div>
               <button
+                type="button"
                 onClick={logout}
-                className="w-full flex items-center justify-center gap-2 bg-white border border-slate-200 py-3 rounded-xl text-sm font-bold text-red-500 hover:bg-red-50 hover:border-red-100 transition-all"
+                aria-label={t("common.logout")}
+                title={t("common.logout")}
+                className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
               >
-                <LogOut className="h-4 w-4" />
-                {t("common.logout")}
+                <LogOut className="h-[18px] w-[18px]" />
               </button>
             </div>
           </div>
@@ -261,7 +290,7 @@ export default function DashboardLayout({
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col md:ml-72 min-h-screen">
+      <div className="flex-1 flex flex-col min-w-0 md:ml-64 min-h-screen">
         {/* Top Header Mobile */}
         <header className="sticky top-0 z-30 flex items-center justify-between border-b border-slate-100 bg-white/80 px-4 py-4 backdrop-blur md:hidden">
           <div className="flex items-center gap-2">
@@ -292,7 +321,7 @@ export default function DashboardLayout({
         </header>
 
         {/* Content Container */}
-        <main className="mx-auto w-full max-w-7xl px-4 py-6 md:p-12">
+        <main className="mx-auto w-full max-w-[1600px] px-4 py-6 md:px-8 md:py-8">
           {!checkingSession && developerName && token ? children : null}
         </main>
       </div>

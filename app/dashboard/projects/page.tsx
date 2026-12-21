@@ -486,7 +486,13 @@ export default function ProjectsPage() {
             style={{ animationDelay: `${Math.min(index * 60, 360)}ms`, animationDuration: "500ms", animationFillMode: "both" }}
             className="group rounded-[2.5rem] border border-slate-100 bg-white overflow-hidden shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-2xl animate-in fade-in slide-in-from-bottom-4">
             <div className="relative h-64 overflow-hidden">
-              <img src={project.imageUrl} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-110" alt={project.name} />
+              {project.imageUrl ? (
+                <img src={project.imageUrl} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-110" alt={project.name} />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center bg-slate-300 text-white">
+                  <Home className="h-16 w-16" />
+                </div>
+              )}
               <div className="absolute inset-0 bg-gradient-to-t from-slate-900/80 via-transparent to-transparent" />
               <div className="absolute bottom-4 left-4 right-4 sm:bottom-6 sm:left-6 sm:right-6">
                 <span className="text-[10px] font-black text-white/70 uppercase tracking-widest mb-1 block">{project.location}</span>
@@ -566,9 +572,9 @@ export default function ProjectsPage() {
 
             <div className="p-8 space-y-6">
               <div className="grid grid-cols-2 gap-6">
-                <ProjectInfoItem icon={<Layers className="h-4 w-4" />} label={t("info.floors")} value={`${project.totalFloors} ${t("info.floorSuffix")}`} />
-                <ProjectInfoItem icon={<Home className="h-4 w-4" />} label={t("info.units")} value={`${project.totalUnits} ${t("info.unitSuffix")}`} />
-                <ProjectInfoItem icon={<Calendar className="h-4 w-4" />} label={t("info.delivery")} value={project.deliveryDate} />
+                <ProjectInfoItem icon={<Layers className="h-4 w-4" />} label={t("info.floors")} value={project.totalFloors ? `${project.totalFloors} ${t("info.floorSuffix")}` : "—"} />
+                <ProjectInfoItem icon={<Home className="h-4 w-4" />} label={t("info.units")} value={project.totalUnits ? `${project.totalUnits} ${t("info.unitSuffix")}` : "—"} />
+                <ProjectInfoItem icon={<Calendar className="h-4 w-4" />} label={t("info.delivery")} value={project.deliveryDate || "—"} />
                 <ProjectInfoItem icon={<DollarSign className="h-4 w-4" />} label={t("info.fromPerM2")} value={Number(project.pricePerM2From) > 0 ? `${formatUzs(Number(project.pricePerM2From))} / м²` : tc("negotiablePrice")} />
               </div>
 

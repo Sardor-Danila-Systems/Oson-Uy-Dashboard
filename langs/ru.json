@@ -14,7 +14,13 @@
       "floors": "Этажи",
       "subscriptions": "Тарифы",
       "profile": "Профиль",
-      "onboarding": "Обучение"
+      "onboarding": "Обучение",
+      "cabinet": "Кабинет застройщика",
+      "groups": {
+        "sales": "Продажи",
+        "object": "Объект",
+        "account": "Аккаунт"
+      }
     },
     "auth": {
       "loginTitle": "Вход в кабинет",
@@ -37,7 +43,7 @@
       "title": "Oson Uy Dashboard"
     },
     "overview": {
-      "title": "Обзор кабинета",
+      "title": "Обзор",
       "welcome": "Добро пожаловать! Вот краткая статистика вашей деятельности.",
       "totalLeads": "Всего заявок",
       "projects": "Проекты",
@@ -69,6 +75,33 @@
         "RESERVED": "БРОНЬ",
         "SOLD": "ПРОДАНО",
         "CANCELED": "ОТМЕНА"
+      },
+      "crm": {
+        "received": "Поступило за {month}",
+        "sales": "Продажи за {month}",
+        "was": "К {date} было {sum}",
+        "overdue": "Просрочено",
+        "remaining": "Осталось получить",
+        "contracts": "{n, plural, one {# договор} few {# договора} other {# договоров}}",
+        "byMonth": "Поступления по месяцам",
+        "byMonthHint": "В сумах, без оплат с баланса",
+        "upTo": "по {day}-е",
+        "ops": "{n, plural, one {# операция} few {# операции} other {# операций}}",
+        "allPayments": "Все платежи",
+        "topDebts": "Самые крупные долги",
+        "allDebts": "Все должники",
+        "noDebts": "Просрочек нет",
+        "days": "{n} дн.",
+        "projectLinks": {
+          "chessboard": "Шахматка",
+          "customers": "Клиенты",
+          "contracts": "Договоры",
+          "reports": "Отчёты"
+        },
+        "leadsSub": "Всего {total}, новых {fresh}, обработано {done}%",
+        "ratingSub": "рейтинг {rating}",
+        "loadError": "Не удалось загрузить продажи",
+        "leadsError": "Не удалось загрузить заявки"
       }
     },
     "progress": {
@@ -143,6 +176,7 @@
       "back": "Назад к проектам",
       "blockTitle": "Блок {code}",
       "blockDefault": "Без кода блока",
+      "freeOf": "свободно {free} из {total}",
       "blockShort": "Блок {code}",
       "legend": {
         "free": "Свободно",
@@ -205,7 +239,9 @@
         "floorFrom": "Этаж от",
         "floorTo": "до",
         "reset": "Сбросить",
-        "matrixHint": "Строки — этажи, столбцы — блоки (подъезд через «блок|подъезд» в ключе)",
+        "from": "от",
+        "to": "до",
+        "roomsAny": "Любая комнатность",
         "noMatch": "Нет квартир по текущим фильтрам — измените условия или сбросьте фильтры."
       },
       "floorLabel": "Этаж",
@@ -265,6 +301,7 @@
       "copied": "Код скопирован",
       "copyFail": "Не удалось скопировать",
       "regenerate": "Новый код",
+      "regenerateConfirm": "Выдать новый код для «{name}»? Старый код сразу перестанет работать.",
       "regenerated": "Код обновлён",
       "regenerateError": "Не удалось обновить код",
       "edit": "Изменить",

@@ -4,17 +4,13 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
-  ArrowLeft,
   Loader2,
   X,
   User,
   CreditCard,
-  Layers,
   LayoutGrid,
   Plus,
   Trash2,
-  Users,
-  SlidersHorizontal,
   ExternalLink,
   Pencil,
   Image as ImageIcon,
@@ -35,7 +31,13 @@ import ContractCreateModal from "@/components/crm/ContractCreateModal";
 import BookingModal from "@/components/crm/BookingModal";
 import BookingCard from "@/components/crm/BookingCard";
 import { Booking, bookingsApi, bookingTimeLeft } from "@/lib/crm-api";
-import { useNow } from "@/components/crm/crm-shared";
+import {
+  PageHeader,
+  btnCls,
+  cardCls,
+  inputCls,
+  useNow,
+} from "@/components/crm/crm-shared";
 
 type AptStatus = "AVAILABLE" | "RESERVED" | "SOLD" | "INSTALLMENT" | "MORTGAGE" | "UNAVAILABLE";
 
@@ -156,6 +158,19 @@ function previewNumbers(sections: BulkSectionForm[], max = 8): string[] {
   return out;
 }
 
+/** Клетка шахматки: свободные яркие, занятые приглушены — видно, что можно продать. */
+const cellStyle: Record<AptStatus, string> = {
+  AVAILABLE:   "bg-emerald-600 text-white",
+  RESERVED:    "bg-amber-300 text-amber-950",
+  SOLD:        "bg-red-200 text-red-900",
+  INSTALLMENT: "bg-blue-200 text-blue-900",
+  MORTGAGE:    "bg-purple-200 text-purple-900",
+  UNAVAILABLE: "bg-slate-200 text-slate-500",
+};
+
+/** «Блок 4»; если в коде уже есть слово «блок» (4-Blok), не повторяем его. */
+const hasBlockWord = (code: string) => /blo[ck]|блок/i.test(code);
+
 const statusStyle: Record<AptStatus, string> = {
   AVAILABLE:   "bg-emerald-500/90 text-white border-emerald-600",
   RESERVED:    "bg-amber-400/95 text-slate-900 border-amber-500",
@@ -173,6 +188,15 @@ const STATUS_LABEL: Record<AptStatus, string> = {
   MORTGAGE:    "В ипотеке",
   UNAVAILABLE: "Недоступна",
 };
+
+const STATUS_ORDER: AptStatus[] = [
+  "AVAILABLE",
+  "RESERVED",
+  "INSTALLMENT",
+  "MORTGAGE",
+  "SOLD",
+  "UNAVAILABLE",
+];
 
 /** Колонка шахматки: полный sectionKey в БД; «блок|подъезд» для двухрядной шапки. */
 function parseSectionColumn(fullKey: string): { block: string; entrance: string } {
@@ -194,7 +218,6 @@ export default function ChessboardPage() {
   const t = useTranslations("Dashboard.chessboard");
   const tc = useTranslations("Common");
 
-  const [projectName, setProjectName] = useState<string>("");
   const [list, setList] = useState<Apartment[]>([]);
   const [loading, setLoading] = useState(true);
   const [planLocked, setPlanLocked] = useState(false);
@@ -210,6 +233,7 @@ export default function ChessboardPage() {
   const [bulkError, setBulkError] = useState<string | null>(null);
 
   const [fSection, setFSection] = useState("");
+  const [fStatus, setFStatus] = useState<AptStatus | "">("");
   const [fRooms, setFRooms] = useState("");
   const [fPriceMin, setFPriceMin] = useState("");
   const [fPriceMax, setFPriceMax] = useState("");
@@ -259,10 +283,8 @@ export default function ChessboardPage() {
     setPlanLocked(false);
     try {
       const proj = await apiFetch<{
-        name: string;
         subscription?: { plan: string; status: string };
       }>(`/projects/${projectId}`);
-      setProjectName(proj.name);
       if (!hasUltimateWorkspaceAccess(proj.subscription)) {
         setPlanLocked(true);
         setList([]);
@@ -299,7 +321,8 @@ export default function ChessboardPage() {
     return Number.isFinite(n) ? n : null;
   };
 
-  const filteredList = useMemo(() => {
+  // Всё, кроме статуса: по этому списку считаем, сколько квартир в каждом статусе
+  const statusBase = useMemo(() => {
     return list.filter((a) => {
       if (fSection && (a.sectionKey ?? "") !== fSection) return false;
       if (fRooms && String(a.rooms) !== fRooms) return false;
@@ -329,6 +352,17 @@ export default function ChessboardPage() {
     fFloorMin,
     fFloorMax,
   ]);
+
+  const filteredList = useMemo(
+    () => (fStatus ? statusBase.filter((a) => a.status === fStatus) : statusBase),
+    [statusBase, fStatus],
+  );
+
+  const statusCounts = useMemo(() => {
+    const m = new Map<AptStatus, number>();
+    for (const a of statusBase) m.set(a.status, (m.get(a.status) ?? 0) + 1);
+    return m;
+  }, [statusBase]);
 
   const sectionOptions = useMemo(() => {
     const set = new Set<string>();
@@ -368,17 +402,6 @@ export default function ChessboardPage() {
     return cols;
   }, [filteredList]);
 
-  const blockHeaderGroups = useMemo(() => {
-    const groups: { block: string; count: number }[] = [];
-    for (const col of matrixColumns) {
-      const b = col.block;
-      const last = groups[groups.length - 1];
-      if (last && last.block === b) last.count += 1;
-      else groups.push({ block: b, count: 1 });
-    }
-    return groups;
-  }, [matrixColumns]);
-
   const matrixFloors = useMemo(() => {
     const set = new Set<number>();
     for (const a of filteredList) set.add(a.floor);
@@ -394,6 +417,19 @@ export default function ChessboardPage() {
     }
     return [...map.entries()].map(([block, cols]) => ({ block, cols }));
   }, [matrixColumns]);
+
+  /** Свободно/всего по блоку — по всему блоку, без учёта фильтров. */
+  const blockCounts = useMemo(() => {
+    const m = new Map<string, { free: number; total: number }>();
+    for (const a of list) {
+      const { block } = parseSectionColumn(a.sectionKey ?? "");
+      const c = m.get(block) ?? { free: 0, total: 0 };
+      c.total++;
+      if (a.status === "AVAILABLE") c.free++;
+      m.set(block, c);
+    }
+    return m;
+  }, [list]);
 
   const unitsByCell = useMemo(() => {
     const map = new Map<string, Apartment[]>();
@@ -501,6 +537,7 @@ export default function ChessboardPage() {
 
   const resetFilters = () => {
     setFSection("");
+    setFStatus("");
     setFRooms("");
     setFPriceMin("");
     setFPriceMax("");
@@ -509,6 +546,13 @@ export default function ChessboardPage() {
     setFFloorMin("");
     setFFloorMax("");
   };
+
+  const hasFilters = [
+    fSection, fStatus, fRooms, fPriceMin, fPriceMax, fAreaMin, fAreaMax, fFloorMin, fFloorMax,
+  ].some(Boolean);
+
+  const blockName = (code: string) =>
+    !code ? t("blockDefault") : hasBlockWord(code) ? code : t("blockTitle", { code });
 
   const cellUnits = (floor: number, sectionKey: string) =>
     unitsByCell.get(`${floor}::${sectionKey}`) ?? [];
@@ -842,81 +886,35 @@ export default function ChessboardPage() {
   }
 
   return (
-    <div className="space-y-8 pb-24 animate-in fade-in duration-500">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex items-center gap-4">
-          <Link
-            href="/dashboard/projects"
-            className="flex h-12 w-12 items-center justify-center rounded-2xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-            aria-label={t("back")}
-          >
-            <ArrowLeft className="h-5 w-5" />
-          </Link>
-          <div>
-            <h1 className="text-3xl font-black tracking-tight text-[#1E3A8A]">
-              {t("title")}
-            </h1>
-            <p className="text-slate-500 font-medium">
-              {projectName} · {t("subtitle")}
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:flex-wrap">
-          <Link
-            href={`/dashboard/projects/${projectId}/customers`}
-            className="inline-flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-5 py-3 text-sm font-black uppercase tracking-widest text-slate-800 shadow-sm transition hover:bg-slate-50"
-          >
-            <Users className="h-4 w-4" />
-            {t("customersLink")}
-          </Link>
+    <div className="space-y-5 animate-in fade-in duration-500">
+      <PageHeader title={t("title")}>
+        {sectionOptions.length > 0 && (
           <button
             type="button"
             onClick={() => {
-              setBulkError(null);
-              setBulkOpen(true);
+              resetBatch();
+              setBatchSection((s) => s || sectionOptions[0] || "");
+              setBatchFloor("");
+              setBatchOpen(true);
             }}
-            className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1E3A8A] px-5 py-3 text-sm font-black uppercase tracking-widest text-white shadow-lg shadow-blue-900/15 transition hover:bg-[#172554]"
+            className={btnCls}
           >
-            <LayoutGrid className="h-4 w-4" />
-            {t("bulk.open")}
+            <Pencil className="h-4 w-4" />
+            Изменить блок или этаж
           </button>
-          {sectionOptions.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                resetBatch();
-                setBatchSection((s) => s || sectionOptions[0] || "");
-                setBatchFloor("");
-                setBatchOpen(true);
-              }}
-              className="inline-flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-5 py-3 text-sm font-black uppercase tracking-widest text-slate-800 shadow-sm transition hover:bg-slate-50"
-            >
-              <Pencil className="h-4 w-4" />
-              Редактировать блок/этаж
-            </button>
-          )}
-          <div className="flex flex-wrap gap-2 text-[10px] font-bold uppercase tracking-widest">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-1 text-emerald-800">
-              <span className="h-2 w-2 rounded-full bg-emerald-500" /> Свободна
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-1 text-amber-900">
-              <span className="h-2 w-2 rounded-full bg-amber-400" /> Забронирована
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-red-100 px-2.5 py-1 text-red-800">
-              <span className="h-2 w-2 rounded-full bg-red-500" /> Продана
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-100 px-2.5 py-1 text-blue-800">
-              <span className="h-2 w-2 rounded-full bg-blue-500" /> В рассрочке
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-purple-100 px-2.5 py-1 text-purple-800">
-              <span className="h-2 w-2 rounded-full bg-purple-500" /> В ипотеке
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-slate-600">
-              <span className="h-2 w-2 rounded-full bg-slate-400" /> Недоступна
-            </span>
-          </div>
-        </div>
-      </div>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            setBulkError(null);
+            setBulkOpen(true);
+          }}
+          className={btnCls}
+        >
+          <Plus className="h-4 w-4" />
+          {t("bulk.open")}
+        </button>
+      </PageHeader>
 
       {error && (
         <div className="rounded-2xl border border-red-100 bg-red-50 p-4 text-red-700 font-bold">
@@ -924,119 +922,125 @@ export default function ChessboardPage() {
         </div>
       )}
 
-      <div className="rounded-[2rem] border border-slate-100 bg-white p-5 shadow-sm md:p-6">
-        <div className="mb-4 flex flex-wrap items-center gap-3">
-          <SlidersHorizontal className="h-5 w-5 shrink-0 text-[#1E3A8A]" />
-          <span className="text-sm font-black uppercase tracking-widest text-slate-800">
-            {t("filters.title")}
-          </span>
-          <button
-            type="button"
-            onClick={resetFilters}
-            className="ml-auto rounded-xl border border-slate-200 px-3 py-1.5 text-[10px] font-black uppercase tracking-widest text-slate-600 hover:bg-slate-50"
-          >
-            {t("filters.reset")}
-          </button>
+      <div className={`${cardCls} space-y-3 p-3`}>
+        {/* Статусы: легенда и фильтр сразу */}
+        <div className="flex flex-wrap gap-1.5">
+          {STATUS_ORDER.map((s) => {
+            const on = fStatus === s;
+            return (
+              <button
+                key={s}
+                type="button"
+                aria-pressed={on}
+                onClick={() => setFStatus(on ? "" : s)}
+                className={`inline-flex h-9 items-center gap-2 rounded-xl border px-3 text-sm font-medium transition-colors ${
+                  on
+                    ? "border-[#1E3A8A] bg-[#1E3A8A]/5 text-[#1E3A8A] ring-1 ring-[#1E3A8A]"
+                    : "border-slate-200 text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <span className={`h-3 w-3 rounded ${cellStyle[s]}`} />
+                {STATUS_LABEL[s]}
+                <span className="font-bold tabular-nums">{statusCounts.get(s) ?? 0}</span>
+              </button>
+            );
+          })}
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex ml-auto h-9 items-center gap-1.5 rounded-xl px-3 text-sm font-semibold text-[#1E3A8A] hover:bg-slate-100"
+            >
+              <X className="h-4 w-4" /> {t("filters.reset")}
+            </button>
+          )}
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5">
-          <label className="space-y-1">
-            <span className={bulkLabelClass}>{t("filters.section")}</span>
-            <select
-              className={bulkInputClass}
-              value={fSection}
-              onChange={(e) => setFSection(e.target.value)}
-            >
-              <option value="">{t("filters.sectionAll")}</option>
-              {sectionOptions.map((sk) => (
-                <option key={sk || "__empty"} value={sk}>
-                  {sk ? t("blockTitle", { code: sk }) : t("blockDefault")}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className={bulkLabelClass}>{t("filters.rooms")}</span>
-            <select
-              className={bulkInputClass}
-              value={fRooms}
-              onChange={(e) => setFRooms(e.target.value)}
-            >
-              <option value="">{t("filters.roomsAll")}</option>
-              {roomOptions.map((r) => (
-                <option key={r} value={String(r)}>
-                  {r}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className={bulkLabelClass}>{t("filters.priceFrom")}</span>
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <select
+            className={inputCls}
+            aria-label={t("filters.section")}
+            value={fSection}
+            onChange={(e) => setFSection(e.target.value)}
+          >
+            <option value="">{t("filters.sectionAll")}</option>
+            {sectionOptions.map((sk) => (
+              <option key={sk || "__empty"} value={sk}>
+                {blockName(sk)}
+              </option>
+            ))}
+          </select>
+          <select
+            className={inputCls}
+            aria-label={t("filters.rooms")}
+            value={fRooms}
+            onChange={(e) => setFRooms(e.target.value)}
+          >
+            <option value="">{t("filters.roomsAny")}</option>
+            {roomOptions.map((r) => (
+              <option key={r} value={String(r)}>
+                {r} {t("rooms")}
+              </option>
+            ))}
+          </select>
+          <div className="flex items-center gap-1.5">
+            <span className="text-sm text-slate-500">{t("floorLabel")}</span>
             <input
-              className={bulkInputClass}
+              className={`${inputCls} w-16`}
               inputMode="numeric"
-              value={fPriceMin}
-              onChange={(e) =>
-                setFPriceMin(formatMoneyInput(e.target.value))
-              }
-              placeholder="—"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className={bulkLabelClass}>{t("filters.priceTo")}</span>
-            <input
-              className={bulkInputClass}
-              inputMode="numeric"
-              value={fPriceMax}
-              onChange={(e) =>
-                setFPriceMax(formatMoneyInput(e.target.value))
-              }
-              placeholder="—"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className={bulkLabelClass}>{t("filters.areaFrom")}</span>
-            <input
-              className={bulkInputClass}
-              inputMode="decimal"
-              value={fAreaMin}
-              onChange={(e) => setFAreaMin(e.target.value)}
-              placeholder="—"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className={bulkLabelClass}>{t("filters.areaTo")}</span>
-            <input
-              className={bulkInputClass}
-              inputMode="decimal"
-              value={fAreaMax}
-              onChange={(e) => setFAreaMax(e.target.value)}
-              placeholder="—"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className={bulkLabelClass}>{t("filters.floorFrom")}</span>
-            <input
-              className={bulkInputClass}
-              inputMode="numeric"
+              aria-label={t("filters.floorFrom")}
+              placeholder={t("filters.from")}
               value={fFloorMin}
               onChange={(e) => setFFloorMin(e.target.value)}
-              placeholder="—"
             />
-          </label>
-          <label className="space-y-1">
-            <span className={bulkLabelClass}>{t("filters.floorTo")}</span>
             <input
-              className={bulkInputClass}
+              className={`${inputCls} w-16`}
               inputMode="numeric"
+              aria-label={t("filters.floorTo")}
+              placeholder={t("filters.to")}
               value={fFloorMax}
               onChange={(e) => setFFloorMax(e.target.value)}
-              placeholder="—"
             />
-          </label>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-sm text-slate-500">{t("infoArea")}, м²</span>
+            <input
+              className={`${inputCls} w-20`}
+              inputMode="decimal"
+              aria-label={t("filters.areaFrom")}
+              placeholder={t("filters.from")}
+              value={fAreaMin}
+              onChange={(e) => setFAreaMin(e.target.value)}
+            />
+            <input
+              className={`${inputCls} w-20`}
+              inputMode="decimal"
+              aria-label={t("filters.areaTo")}
+              placeholder={t("filters.to")}
+              value={fAreaMax}
+              onChange={(e) => setFAreaMax(e.target.value)}
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-sm text-slate-500">{t("price")}, сум</span>
+            <input
+              className={`${inputCls} w-36`}
+              inputMode="numeric"
+              aria-label={t("filters.priceFrom")}
+              placeholder={t("filters.from")}
+              value={fPriceMin}
+              onChange={(e) => setFPriceMin(formatMoneyInput(e.target.value))}
+            />
+            <input
+              className={`${inputCls} w-36`}
+              inputMode="numeric"
+              aria-label={t("filters.priceTo")}
+              placeholder={t("filters.to")}
+              value={fPriceMax}
+              onChange={(e) => setFPriceMax(formatMoneyInput(e.target.value))}
+            />
+          </div>
         </div>
-        <p className="mt-3 text-xs font-medium text-slate-500">
-          {t("filters.matrixHint")}
-        </p>
       </div>
 
       <div className="space-y-8">
@@ -1064,15 +1068,17 @@ export default function ChessboardPage() {
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-[2rem] border border-slate-100 bg-white p-4 shadow-sm">
-            <div className="flex gap-4">
-              {/* Ось этажей (липкая слева) */}
-              <div className="sticky left-0 z-10 shrink-0 bg-white">
-                <div className="h-11" />
+          <div className={`${cardCls} overflow-x-auto py-4 pr-4`}>
+            <div className="flex w-max gap-5">
+              {/* Ось этажей (липкая слева). Высота шапки = заголовок блока + подъезды */}
+              <div className="sticky left-0 z-20 shrink-0 border-r border-slate-100 bg-white pl-4">
+                <div className="flex h-12 items-end justify-end pb-1 pr-3 text-xs text-slate-400">
+                  {t("floorLabel")}
+                </div>
                 {matrixFloors.map((floor) => (
                   <div
                     key={floor}
-                    className="flex h-10 items-center justify-end pr-2 text-[11px] font-black text-slate-400"
+                    className="flex h-10 items-center justify-end pr-3 text-sm font-bold tabular-nums text-slate-600"
                   >
                     {floor}
                   </div>
@@ -1082,37 +1088,43 @@ export default function ChessboardPage() {
               {/* Блоки рядом по горизонтали */}
               {blocks.map(({ block, cols }) => (
                 <div key={block || "__root__"} className="shrink-0">
-                  {/* Заголовок блока */}
-                  <div className="group/blk mb-0.5 flex h-6 items-center justify-center gap-1 rounded-lg bg-slate-100 px-2 text-[10px] font-black uppercase tracking-wider text-[#1E3A8A]">
-                    <span className="truncate">
-                      {block ? t("blockTitle", { code: block }) : t("blockDefault")}
-                    </span>
-                    <button
-                      type="button"
-                      title="Удалить блок"
-                      disabled={deletingBlock != null}
-                      onClick={() =>
-                        void deleteBlock(
-                          cols.map((c) => c.fullKey),
-                          block,
-                        )
-                      }
-                      className="opacity-0 transition group-hover/blk:opacity-100 hover:text-red-500 disabled:opacity-40"
-                    >
-                      {deletingBlock === block ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3 w-3" />
-                      )}
-                    </button>
+                  {/* Заголовок блока: подпись едет за прокруткой, пока блок на экране */}
+                  <div className="group/blk flex h-7 items-center rounded-lg bg-slate-100">
+                    <div className="sticky left-20 flex items-center gap-2 px-2.5 text-xs">
+                      <span className="whitespace-nowrap font-bold text-[#1E3A8A]">
+                        {blockName(block)}
+                      </span>
+                      <span className="whitespace-nowrap text-slate-500">
+                        {t("freeOf", blockCounts.get(block) ?? { free: 0, total: 0 })}
+                      </span>
+                      <button
+                        type="button"
+                        title="Удалить блок"
+                        aria-label={`Удалить блок ${block}`}
+                        disabled={deletingBlock != null}
+                        onClick={() =>
+                          void deleteBlock(
+                            cols.map((c) => c.fullKey),
+                            block,
+                          )
+                        }
+                        className="text-slate-400 opacity-0 transition hover:text-red-600 focus-visible:opacity-100 group-hover/blk:opacity-100 disabled:opacity-40"
+                      >
+                        {deletingBlock === block ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {/* Подзаголовок: подъезды */}
-                  <div className="mb-1 flex gap-3">
+                  <div className="flex h-5 items-center gap-3">
                     {cols.map((col) => (
                       <div
                         key={col.fullKey || "__"}
-                        className="flex-1 text-center text-[8px] font-bold uppercase leading-none text-slate-400"
+                        className="flex-1 text-center text-[11px] leading-none text-slate-500"
                       >
                         {col.entrance ? t("entranceCol", { n: col.entrance }) : ""}
                       </div>
@@ -1151,12 +1163,12 @@ export default function ChessboardPage() {
                                       ? `${tip}\nБронь: ${bk.customer.name}, осталось ${bookingTimeLeft(bk.expiresAt, now)}`
                                       : tip
                                   }
-                                  className={`relative flex h-8 w-14 shrink-0 items-center justify-center rounded-md text-center text-[9px] font-black leading-[1.05] shadow-sm transition hover:z-10 hover:scale-110 hover:shadow-md hover:ring-2 hover:ring-offset-1 hover:ring-[#1E3A8A]/50 ${statusStyle[a.status]}`}
+                                  className={`relative flex h-9 w-14 shrink-0 items-center justify-center rounded-md text-[13px] font-semibold tabular-nums transition hover:ring-2 hover:ring-[#1E3A8A] hover:ring-offset-1 ${cellStyle[a.status]}`}
                                 >
                                   {a.number}
                                   {bk && (
                                     <CalendarClock
-                                      className={`absolute -right-1 -top-1 h-3.5 w-3.5 rounded-full bg-white p-[1px] ${new Date(bk.expiresAt).getTime() - now < 86_400_000 ? "text-red-600" : "text-amber-600"}`}
+                                      className={`absolute -right-1 -top-1 h-4 w-4 rounded-full bg-white p-0.5 ${new Date(bk.expiresAt).getTime() - now < 86_400_000 ? "text-red-600" : "text-amber-600"}`}
                                     />
                                   )}
                                 </button>
